@@ -48,7 +48,7 @@ export async function replica(t: TestContext) {
       number: number;
       linked: string;
       room: string;
-      items: { id: string; name: string; title: string }[];
+      items: { id: string; name: string; title: string; count: number; visibleCount: number }[];
       posts: { text: string; number: number; actor: string; replyTo: number | null }[];
       nextAfter: number | null;
       cursor: string | null;

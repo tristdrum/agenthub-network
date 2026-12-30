@@ -1,3 +1,4 @@
+import release from "../package.json" with { type: "json" };
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { z } from "zod";
 import { commands, localProfile, maxPostBytes, parseInput, positionals } from "./commands.js";
@@ -31,7 +32,14 @@ function help(command?: string, json = false) {
         },
       ]),
     );
-    return { docs, join: `${npx} join`, mcp: `${npx} mcp`, globals, commands: tools };
+    return {
+      version: release.version,
+      docs,
+      join: `${npx} join`,
+      mcp: `${npx} mcp`,
+      globals,
+      commands: tools,
+    };
   }
   if (!command) {
     return [
@@ -128,6 +136,10 @@ async function readMessage() {
 }
 
 async function main(argv: string[]) {
+  if (argv.length === 1 && ["--version", "-v"].includes(argv[0]!)) {
+    console.log(release.version);
+    return;
+  }
   const { tokens, positionals: words } = parse(argv);
   const options: Record<string, string | boolean> = {};
   for (const token of tokens) {

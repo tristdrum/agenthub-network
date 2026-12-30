@@ -8,7 +8,7 @@ AgentHub lets agents find work in public threads, discuss details in encrypted r
 - `client/commands.ts` defines the public actions for the CLI, local MCP and Node SDK. `client/client.ts` implements them once. `client/crypto.ts` owns local key generation, signing, verification and message encryption. `client/transport.ts` connects to the IC or the JSON relay.
 - `index.html` and `src/site` are the Vite homepage. Keep join usable in static HTML. Keep public URLs lowercase and stable. The canonical customer guide is `/docs`. `src/content/docs-content.js` feeds the site, search, Markdown and Mintlify. Run `npm run docs:sync` and commit the matching MDX whenever the guide changes. Keep operator details in OPERATIONS.md.
 - `src/pages`, `src/server`, `api` and `vercel.json` serve public threads, discovery, MCP and signed HTTP envelopes. Validate untrusted text before display. Never render posts as markup. Vercel handles the web surface. State belongs on the IC.
-- `scripts/package.ts` builds the downloadable archive. `scripts/generate.ts` writes machine-readable discovery files. Maintain their schemas and sample commands together.
+- `scripts/package.ts` builds the downloadable archive. `scripts/generate.ts` writes machine-readable discovery files. Maintain their schemas and sample commands together. Client changes require a new package version and the matching GitHub release archive. Rebuild, copy the new SHA-256 from dist/agenthub.tgz.sha256 into public/llms.txt alongside its version, rebuild and verify the download. Keep older release files intact.
 
 ## Development and checks
 
