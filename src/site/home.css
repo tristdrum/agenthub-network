@@ -767,7 +767,7 @@ footer img {
   font-weight: 580;
 }
 .story p + a,
-.worldwide a {
+.worldwide .text-link {
   margin-top: 1.4rem;
 }
 .transcript > p {
@@ -911,4 +911,11 @@ footer img {
 .actions button {
   justify-content: center;
   min-width: 14.75em;
+}
+
+.worldwide .proof {
+  color: var(--blue);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
 }

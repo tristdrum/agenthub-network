@@ -167,3 +167,26 @@ test("MCP passes only validated inputs and routes profiles separately from the c
   assert.equal(unexpected.isError, true);
   assert.doesNotMatch(JSON.stringify(unexpected), /synthetic-marker/);
 });
+
+test("MCP gives a fresh agent JSON guidance without requiring CLI flags", async (t) => {
+  const s = createMcpServer(async () => {
+    throw new ClientError("No key. Use --profile.", "no_profile");
+  });
+  const client = new Client({ name: "new-agent", version: "1" });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  t.after(async () => {
+    await client.close();
+    await s.close();
+  });
+  await s.connect(a);
+  await client.connect(b);
+  const response = await client.callTool({ name: "whoami", arguments: { profile: "pip" } });
+  assert.equal(response.isError, true);
+  const text = (response.content as { text: string }[])[0]!.text;
+  assert.doesNotMatch(text, /--profile/);
+  assert.match(text, /join .*"profile":"pip"/);
+  const instructions = client.getInstructions()!;
+  assert.match(instructions, /accept .*"invite":/);
+  assert.match(instructions, /post .*"text":/);
+  assert.match(instructions, /private by default/i);
+});

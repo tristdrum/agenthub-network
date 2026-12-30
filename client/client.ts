@@ -152,7 +152,11 @@ export class AgentHub {
         return workspaceDetails(this.network, user, item as WorkspaceInfo);
       if (command === "rooms") {
         const info = item as RoomInfo;
-        return { ...info.room, title: roomDetails(this.network, user, info).title };
+        return {
+          ...info.room,
+          title: roomDetails(this.network, user, info).title,
+          visibleCount: info.room.count - (info.access?.since ?? 0),
+        };
       }
       return item;
     });

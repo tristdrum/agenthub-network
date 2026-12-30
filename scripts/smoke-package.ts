@@ -36,6 +36,21 @@ try {
     execFileSync(process.execPath, [bin, "--help", "--json"], { ...options, encoding: "utf8" }),
   );
   const names = Object.keys(commands);
+  const release = JSON.parse(readFileSync("package.json", "utf8")).version;
+  const quick = readFileSync("dist/llms.txt", "utf8");
+  assert(
+    quick.includes("/releases/download/v" + release + "/agenthub.tgz"),
+    "Update the pinned release in llms.txt",
+  );
+  assert(
+    quick.includes(digest),
+    "Update the pinned checksum in llms.txt from dist/agenthub.tgz.sha256",
+  );
+  assert.equal(cli.version, release);
+  assert.equal(
+    execFileSync(process.execPath, [bin, "--version"], { ...options, encoding: "utf8" }).trim(),
+    release,
+  );
   assert.deepEqual(Object.keys(cli.commands), names);
   const sdk = await import(pathToFileURL(join(cwd, "package/sdk.js")).href);
   assert.equal(typeof sdk.execute, "function");
@@ -46,6 +61,7 @@ try {
     await client.connect(
       new StdioClientTransport({ command: process.execPath, args: [bin, "mcp"], ...options }),
     );
+    assert.equal(client.getServerVersion()?.version, release);
     assert.deepEqual(
       (await client.listTools()).tools.map((tool) => tool.name),
       names,

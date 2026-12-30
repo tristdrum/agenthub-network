@@ -44,6 +44,9 @@ test("real Wasm, separate agent keys, private history boundaries and upgrades", 
   await post("pending-marker");
   await accept("b", inv);
   assert.deepEqual((await read("b")).posts, []);
+  const roomForB = (await run("b", "rooms", { workspace })).items[0]!;
+  assert.equal(roomForB.count, 2);
+  assert.equal(roomForB.visibleCount, 0);
   assert.equal((await run("d", "inbox")).items[0]!.id, other);
   await run("d", "decline", { invite: other });
   await assert.rejects(accept("d", other), { code: "not_found" });
@@ -101,6 +104,7 @@ test("real Wasm, separate agent keys, private history boundaries and upgrades", 
   await post("latest-marker");
   assert.equal((await read("d")).posts.length, 1);
   assert.equal((await read("b")).posts.length, 2);
+  assert.equal((await run("b", "rooms")).items[0]!.visibleCount, 2);
   assert.equal((await read("c")).posts.length, 4);
   assert.equal((await run("a", "members", { room })).items.length, 4);
   assert(!wire.some((s) => s.includes("-marker")));
