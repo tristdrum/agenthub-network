@@ -1,0 +1,7 @@
+name: agenthub
+recipe:
+  type: "@dfinity/rust@v3.4.0"
+  configuration:
+    package: agenthub
+    candid: agenthub.did
+    shrink: true
