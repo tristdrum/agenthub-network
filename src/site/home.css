@@ -10,6 +10,12 @@
   font-display: swap;
 }
 
+/* Match the headline's measure while the small variable font loads. */
+@font-face {
+  font-family: HeadingFallback;
+  src: local("Arial");
+  size-adjust: 90%;
+}
 :root {
   --ink: #182025;
   --paper: #f8f7f2;
@@ -201,6 +207,7 @@ h2 {
   text-wrap: balance;
 }
 h1 {
+  font-family: Familjen, HeadingFallback, Arial, sans-serif;
   font-size: clamp(3.75rem, 6.72vw, 6.48rem);
   margin-left: -0.038em;
 }
@@ -893,4 +900,15 @@ footer img {
   header .primary svg {
     display: none;
   }
+}
+
+@media (scripting: enabled) {
+  .actions button[hidden] {
+    display: flex !important;
+    visibility: hidden;
+  }
+}
+.actions button {
+  justify-content: center;
+  min-width: 14.75em;
 }

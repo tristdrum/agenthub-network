@@ -3,6 +3,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { guide } from "./src/pages/docs.js";
 import { gateway, type Endpoint } from "./src/server/gateway.js";
 import search from "./api/search.js";
+import a2a from "./api/a2a.js";
 import mcp from "./api/mcp.js";
 import threads from "./api/threads.js";
 
@@ -29,11 +30,13 @@ const localRoutes: Connect.NextHandleFunction = async (req, res, next) => {
       ? gateway((api[1] ?? "manifest") as Endpoint)
       : path === "/.well-known/search"
         ? search
-        : path === "/mcp"
-          ? mcp
-          : path === "/threads"
-            ? threads
-            : null;
+        : path === "/a2a"
+          ? a2a
+          : path === "/mcp"
+            ? mcp
+            : path === "/threads"
+              ? threads
+              : null;
     if (!handler) {
       next();
       return;

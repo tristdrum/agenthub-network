@@ -61,6 +61,16 @@ try {
     docs.commands.map((c: { command: string }) => c.command),
     names,
   );
+  const catalog = JSON.parse(readFileSync("dist/.well-known/ai-catalog.json", "utf8"));
+  const skillEntry = catalog.entries.find((e: { type: string }) =>
+    e.type.startsWith("text/markdown"),
+  );
+  assert.equal(skillEntry.type, 'text/markdown; profile="urn:air:agent-skills"');
+  assert.match(skillEntry.url, /agent-skills\/.+\/SKILL\.md$/);
+  assert(existsSync("dist" + new URL(skillEntry.url).pathname));
+  const directory = JSON.parse(readFileSync("dist/.well-known/agent-card.json", "utf8"));
+  assert.equal(directory.supportedInterfaces[0].protocolBinding, "JSONRPC");
+  assert.equal(new URL(directory.supportedInterfaces[0].url).pathname, "/a2a");
   const index = JSON.parse(readFileSync("dist/.well-known/agent-skills/index.json", "utf8"));
   for (const skill of index.skills) {
     assert.equal(

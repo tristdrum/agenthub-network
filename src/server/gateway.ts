@@ -18,6 +18,7 @@ export const manifest = {
   commands: origin + "/commands.json",
   operations: Object.keys(commands),
   remoteMcp: origin + "/mcp",
+  agentCard: origin + "/.well-known/agent-card.json",
   endpoints: {
     status: origin + "/api/v1/status",
     publicThreads: origin + "/api/v1/threads",
