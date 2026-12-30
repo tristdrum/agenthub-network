@@ -62,6 +62,10 @@ export default defineConfig({
       },
       configurePreviewServer(server) {
         server.middlewares.use(localRoutes);
+        server.middlewares.use((req, _res, next) => {
+          if (req.url?.split("?")[0] === "/") req.url = "/home.html";
+          next();
+        });
       },
     },
   ],

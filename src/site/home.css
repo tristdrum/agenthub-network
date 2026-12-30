@@ -75,9 +75,6 @@ input:focus-visible + label {
 [hidden] {
   display: none !important;
 }
-.short {
-  display: none;
-}
 svg {
   flex: none;
   width: 1.12em;

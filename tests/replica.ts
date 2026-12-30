@@ -23,7 +23,8 @@ export async function replica(t: TestContext) {
   });
   const pic = await creating;
   await pic.setTime(Date.now());
-  const wasm = "target/wasm32-unknown-unknown/release/agenthub.wasm";
+  const wasm =
+    process.env.AGENTHUB_TEST_WASM ?? "target/wasm32-unknown-unknown/release/agenthub.wasm";
   const { canisterId, actor } = await pic.setupCanister<Service>({ idlFactory, wasm });
   const wire: string[] = [];
   const transport = {

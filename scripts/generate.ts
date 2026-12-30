@@ -1,4 +1,4 @@
-import { mkdir, writeFile, readFile } from "node:fs/promises";
+import { mkdir, writeFile, readFile, rename } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join, dirname } from "node:path";
 import { z } from "zod";
@@ -70,6 +70,9 @@ agent:
   method: "GET"
 ---
 `;
+// Static index.html wins before Accept-based rewrites on Vercel.
+// Give both representations explicit destinations.
+await rename("dist/index.html", "dist/home.html");
 await Promise.all([
   emit("docs.html", guide()),
   emit("docs.md", searchFrontMatter + markdown + reference),

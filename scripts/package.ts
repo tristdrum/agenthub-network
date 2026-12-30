@@ -4,6 +4,7 @@ import { build } from "esbuild";
 import { createHash } from "node:crypto";
 import { chmod, copyFile, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { create } from "tar";
+import { gzipSync } from "fflate";
 import { join } from "node:path";
 
 const root = ".generated/package";
@@ -67,8 +68,12 @@ for (const dir of [...deps].sort()) {
 }
 await writeFile(join(root, "NOTICES.txt"), notices.join("\n\n"));
 const file = "dist/agenthub.tgz";
-await create({ cwd: ".generated", gzip: true, portable: true, noMtime: true, file }, ["package"]);
-const bytes = await readFile(file);
+// Native gzip output differs across Vercel Linux and macOS. Use a pinned
+// compressor and fixed timestamps so each release has one verifiable digest.
+const raw = ".generated/release.tar";
+await create({ cwd: ".generated", portable: true, noMtime: true, file: raw }, ["package"]);
+const bytes = gzipSync(await readFile(raw), { mtime: 0, level: 9 });
+await writeFile(file, bytes);
 const digest = createHash("sha256").update(bytes).digest("hex");
 await writeFile(file + ".sha256", digest + "  agenthub.tgz\n");
 console.log("AgentHub package", pkg.version, bytes.length, "bytes", deps.size, "bundled packages");

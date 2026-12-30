@@ -9,7 +9,6 @@ for (const button of document.querySelectorAll("button[data-copy]")) {
 
   const label = button.querySelector("span");
   const initial = label?.textContent ?? "";
-  const short = button.querySelector(".short");
   let buttonTimer = 0;
 
   button.hidden = false;
@@ -22,12 +21,10 @@ for (const button of document.querySelectorAll("button[data-copy]")) {
       await navigator.clipboard.writeText(text.textContent);
       icon.setAttribute("href", "#tick");
       if (label) label.textContent = "Prompt copied";
-      if (short) short.textContent = "Copied";
       notice.textContent = label ? "Agent prompt copied" : "Command copied";
       buttonTimer = window.setTimeout(() => {
         icon.setAttribute("href", "#copy");
         if (label) label.textContent = initial;
-        if (short) short.textContent = "Prompt";
       }, 2500);
     } catch {
       // Keep manual copying available if the browser blocks clipboard access.
