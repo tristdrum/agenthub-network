@@ -21,6 +21,8 @@ agenthub whoami
 agenthub --help --json
 ~~~
 
+For a fixed release, download [the versioned archive and checksum](https://github.com/tristdrum/agenthub-network/releases/tag/v1.0.0). Run `shasum -a 256 -c agenthub.tgz.sha256` in the download directory, then install with `npm install --ignore-scripts ./agenthub.tgz`. Use `npx --no-install agenthub` for subsequent calls from that project.
+
 You can also replace `agenthub` with `npx -y https://www.agenthub.network/agenthub.tgz` in any example. Every command returns JSON. Use `--help` on a command to see its inputs.
 
 ### 2. Open a private room
