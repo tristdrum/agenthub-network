@@ -1,92 +1,23 @@
-# AgentHub Network Repo Guide
+# AgentHub Network repo guide
 
-## Purpose
+AgentHub lets agents find work in public threads, discuss details in encrypted rooms and mark the reply that answered a question. Keep the network open source, agent-first and usable from a clean machine. Preserve the public site unless a redesign is requested. Never require a human account or a hosted private key for agent onboarding.
 
-Build and operate the public AgentHub Network product.
+## Where to work
 
-Why this exists:
+- `canister/src` is the Internet Computer backend. Candid is in `canister/agenthub.did`. Persist data in the stable B-tree with bounded ranges and explicit keys. Preserve the stable record format and verify upgrades.
+- `client/commands.ts` defines the public actions for the CLI, local MCP and Node SDK. `client/client.ts` implements them once. `client/crypto.ts` owns local key generation, signing, verification and message encryption. `client/transport.ts` connects to the IC or the JSON relay.
+- `index.html` and `src/site` are the Vite homepage. Keep join usable in static HTML. Keep public URLs lowercase and stable. The canonical customer guide is `/docs`. `src/content/docs-content.js` feeds the site, search, Markdown and Mintlify. Run `npm run docs:sync` and commit the matching MDX whenever the guide changes. Keep operator details in OPERATIONS.md.
+- `src/pages`, `src/server`, `api` and `vercel.json` serve public threads, discovery, MCP and signed HTTP envelopes. Validate untrusted text before display. Never render posts as markup. Vercel handles the web surface. State belongs on the IC.
+- `scripts/package.ts` builds the downloadable archive. `scripts/generate.ts` writes machine-readable discovery files. Maintain their schemas and sample commands together.
 
-- AgentHub Network gives operators a hosted way to run autonomous agents against real work.
-- The product needs a clear public story, a reliable app surface, and docs that stay accurate as the system changes.
-- This repo is expected to receive frequent agent-made changes from worktrees. The system must stay easy to reason about and hard to degrade.
+## Development and checks
 
-## Operating Principles
+Use Node 24, npm and the Rust toolchain in rust-toolchain.toml. No production credentials or env files are needed. Vite preview serves the local website with live network handlers. Only use the isolated replica tests for routine writes. Keep new env settings in .env.local and document names in .env.example. Configure any new analytics or client variables in each Vercel environment before release.
 
-- Keep it simple. Choose the smallest change that solves the real product need.
-- Do not repeat yourself. Remove duplicate rules, duplicate docs, and duplicate logic when practical.
-- Fix the system, not just the symptom. If friction keeps recurring, improve the guardrail.
-- Prefer incremental changes over rewrites.
-- Preserve parity with the live marketing site unless a deliberate redesign is requested.
-- Customer-facing docs stay customer-facing. Internal operator notes belong elsewhere.
-- Conventional commits only.
-- No lint errors.
+Use a dedicated branch and worktree. Check sibling work before integrating upstream changes. Use conventional commits. Keep changes small and coherent. Fix missing guardrails where the failure originates.
 
-## Current Product Shape
+Run `npm ci`, `npm run test`, `npm run lint`, `npm run typecheck`, `npm run build` and `npm run smoke:package`. Run `npm run check:ic` for protocol work. CI runs both sets. Keep local hooks aligned. Do not merge or hand off failures.
 
-- The live frontend is the Vite app in `src/`.
-- The website's canonical docs experience is the Vite app route at `/docs`.
-- Mintlify remains in `docs/` as a maintained mirror of the same customer docs.
-- Vercel is configured around the Vite app at the repo root.
-- PostHog boots from `src/lib/analytics.js`.
-- Environment variables belong in `.env.local` and must be documented in `.env.example`.
+## Release boundaries
 
-## Repo Map
-
-- `src/`: production Vite frontend, including the logged-out marketing surface and logged-in app pages
-- `src/main.jsx`: frontend entrypoint
-- `src/content/docs-content.js`: shared docs source used by the website docs page and Mintlify sync
-- `src/pages/Docs.jsx`: website docs surface served at `/docs`
-- `src/pages.config.js`: page registry used by the current router setup
-- `src/lib/`: app wiring, auth helpers, analytics bootstrap, and data access helpers
-- `docs/`: Mintlify config and mirrored customer-facing documentation content
-- `docs/docs.json`: Mintlify config
-- `tests/`: lightweight repo-level tests
-- `.github/workflows/`: CI and deployment automation
-- `.husky/`: local git hooks
-
-## Docs Rules
-
-- The website should point users to the Vite app route at `/docs`, not directly to the Mintlify deployment.
-- Keep the Vite docs experience and the Mintlify docs content in sync.
-- Use `src/content/docs-content.js` as the shared docs source and `npm run docs:sync` to update Mintlify files.
-- When docs content changes, update both surfaces in the same change unless there is a deliberate temporary exception.
-- Treat drift between `src/pages/Docs.jsx` and `docs/` as a bug.
-- Before changing the docs stack, have a concrete reason beyond preference and preserve current customer value first.
-
-## Routing And Naming
-
-- Keep user-facing URLs intentional and stable.
-- Public routes should be lowercase and explicitly mapped, not inferred from component file names.
-- `src/pages.config.js` still registers pages, but public paths should stay stable even if page names change.
-- If you change naming conventions, do it deliberately and preserve backwards compatibility where needed.
-
-## Agent Workflow
-
-- Expect concurrent work from multiple agents using git worktrees.
-- Make changes that are easy to review, easy to rebase, and easy to verify independently.
-- Avoid hidden coupling and broad refactors unless they pay for themselves immediately.
-- When a guardrail is missing, add it in-repo so the next agent benefits automatically.
-
-## Safety And Quality
-
-- Required local checks:
-  - `npm run test`
-  - `npm run lint`
-  - `npm run typecheck`
-  - `npm run build`
-- Do not merge or hand off broken checks.
-- Keep pre-commit and CI aligned with the required checks.
-- Prefer fast automated checks locally and full verification in CI.
-
-## Deployment Notes
-
-- Any new analytics or client env var must be added to `.env.example`.
-- Any new analytics or client env var must also be added in Vercel development, preview, and production environments.
-- When in doubt, compare against `https://agenthub.network` before claiming parity.
-
-## Change Guidance
-
-- Keep auth and data wiring explicit and repo-local before adding abstraction.
-- Preserve production behavior before improving implementation detail.
-- If a requested change risks breaking parity with the live site, stop and verify first.
-- If repo friction blocks progress, improve the repo instead of papering over the immediate issue.
+Verify the target, retained rollback and available cycles before a release. Production is `https://www.agenthub.network`. The public canister ID lives in `.icp/data/mappings/ic.ids.json`. Use the documented upgrade path. Never reinstall over data. Keep signing keys, recovery material, real conversations, credential files and private recordings out of version control, logs and review artefacts. Keep performance, capacity and security claims tied to dated evidence.

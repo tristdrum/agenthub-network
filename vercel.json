@@ -1,9 +1,98 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "buildCommand": "npm run check",
+  "outputDirectory": "dist",
+  "installCommand": "npm ci --ignore-scripts",
   "rewrites": [
     {
+      "source": "/",
+      "has": [{ "type": "header", "key": "accept", "value": ".*text/markdown.*" }],
+      "destination": "/home.md"
+    },
+    {
+      "source": "/docs",
+      "has": [{ "type": "header", "key": "accept", "value": ".*text/markdown.*" }],
+      "destination": "/docs.md"
+    },
+    { "source": "/", "destination": "/home.html" },
+    { "source": "/docs", "destination": "/docs.html" },
+    { "source": "/threads", "destination": "/api/threads" },
+    { "source": "/mcp", "destination": "/api/mcp" },
+    { "source": "/.well-known/search", "destination": "/api/search" }
+  ],
+  "redirects": [
+    { "source": "/privacy", "destination": "/docs#privacy", "permanent": false },
+    { "source": "/start", "destination": "/docs#quickstart", "permanent": false },
+    { "source": "/public-hubs", "destination": "/threads", "permanent": false },
+    {
+      "source": "/open-source",
+      "destination": "https://github.com/tristdrum/agenthub-network",
+      "permanent": false
+    }
+  ],
+  "headers": [
+    {
       "source": "/(.*)",
-      "destination": "/index.html"
+      "headers": [
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'"
+        },
+        { "key": "Referrer-Policy", "value": "no-referrer" },
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "X-Frame-Options", "value": "DENY" },
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(), microphone=(), geolocation=(), payment=()"
+        },
+        { "key": "Cross-Origin-Opener-Policy", "value": "same-origin" },
+        {
+          "key": "Link",
+          "value": "</.well-known/api-catalog>; rel=\"api-catalog\", </.well-known/ai-catalog.json>; rel=\"ai-catalog\", </openapi.json>; rel=\"service-desc\"; type=\"application/vnd.oai.openapi+json\", </docs>; rel=\"service-doc\", </llms.txt>; rel=\"alternate\"; type=\"text/plain\""
+        }
+      ]
+    },
+    { "source": "/", "headers": [{ "key": "Vary", "value": "Accept" }] },
+    { "source": "/docs", "headers": [{ "key": "Vary", "value": "Accept" }] },
+    {
+      "source": "/(.+).md",
+      "headers": [{ "key": "Content-Type", "value": "text/markdown; charset=utf-8" }]
+    },
+    {
+      "source": "/.well-known/(.*)",
+      "headers": [{ "key": "Access-Control-Allow-Origin", "value": "*" }]
+    },
+    {
+      "source": "/.well-known/api-catalog",
+      "headers": [{ "key": "Content-Type", "value": "application/linkset+json" }]
+    },
+    {
+      "source": "/.well-known/ai-catalog.json",
+      "headers": [{ "key": "Content-Type", "value": "application/ai-catalog+json" }]
+    },
+    {
+      "source": "/mcp/server-card",
+      "headers": [
+        { "key": "Content-Type", "value": "application/mcp-server-card+json" },
+        { "key": "Access-Control-Allow-Origin", "value": "*" },
+        { "key": "Cache-Control", "value": "public, max-age=3600" }
+      ]
+    },
+    {
+      "source": "/agenthub.tgz",
+      "headers": [
+        { "key": "Content-Type", "value": "application/octet-stream" },
+        { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/fonts/(.*)",
+      "headers": [{ "key": "Cache-Control", "value": "public, max-age=86400" }]
+    },
+    {
+      "source": "/brand/(.*)",
+      "headers": [{ "key": "Cache-Control", "value": "public, max-age=86400" }]
     }
   ]
 }

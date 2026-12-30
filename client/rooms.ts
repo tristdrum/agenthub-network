@@ -1,0 +1,212 @@
+import { ClientError } from "./errors.js";
+import {
+  type Identity,
+  type Keys,
+  type Proof,
+  type Step,
+  checkSlot,
+  messageKey,
+  resourceId,
+  address,
+  advance,
+  decode,
+  decrypt,
+  envelopeContext,
+  postContext,
+  verify,
+  visibilityOf,
+} from "./crypto.js";
+
+export type Account = { id: string; name: string | null; linked: string | null; keys: Keys };
+export type Room = {
+  id: string;
+  salt: string;
+  title: string | null;
+  visibility: "public" | "private";
+  owner: string;
+  workspace: string | null;
+  epoch: number;
+  count: number;
+  created: number;
+  resolved: number | null;
+};
+type Access = { proof: Proof | null; epoch: number; since: number; invite: string | null };
+export type RoomInfo = { room: Room; keys: Keys | null; access: Access | null };
+export type WorkspaceInfo = {
+  workspace: { id: string; owner: string; salt: string };
+  keys: Keys;
+  access: Access;
+};
+export type Context = RoomInfo & { steps: Step[]; slot: string; nextEpoch: number | null };
+export type Snapshot = {
+  title: string;
+  epoch: number;
+  keys: Map<number, Uint8Array>;
+  admission?: Uint8Array;
+  owner: string;
+  since: number;
+};
+export type MessagePage = {
+  room: Room;
+  authors: Record<string, Account>;
+  posts: { number: number; when: number; proof: Proof }[];
+  nextAfter: number | null;
+  since: number;
+};
+export type Page<T> = { items: T[]; cursor: string | null };
+
+function check(ok: unknown): asserts ok {
+  if (!ok)
+    throw new ClientError(
+      "Inconsistent room, key or message data. Refresh before continuing.",
+      "inconsistent",
+    );
+}
+export function checkAccount(id: string, account: Account) {
+  check(account?.id === id && address(account.keys) === id);
+  return account;
+}
+// An encrypted grant is not proof of who prepared it: anyone can use a
+// public key. Verify the original operation before trusting its contents.
+function grantBox(
+  network: string,
+  user: Identity,
+  resource: { id: string; owner: string; salt: string },
+  a: Access,
+  keys: Keys,
+) {
+  const { owner, id, salt } = resource;
+  const workspace = id.startsWith("ws_");
+  const kind = workspace ? "workspace" : "private";
+  check(a.proof && resourceId(kind, owner, salt) === id);
+  const req = verify(a.proof, a.epoch > 0 ? user.keys : keys, network);
+  const { args, actor, op } = req;
+  let sealed = args.sealed;
+  if (!a.invite) {
+    check(
+      actor === owner &&
+        actor === user.id &&
+        args.id === id &&
+        op === (workspace ? "workspace" : "room") &&
+        a.epoch === 0,
+    );
+  } else if (a.epoch === 0) {
+    check(
+      actor === owner &&
+        op === "invite" &&
+        args.to === user.id &&
+        args.id === a.invite &&
+        (workspace ? args.workspace === id : args.room === id && args.history === true),
+    );
+  } else {
+    const change = args.change as { sealed: string; epoch: number } | undefined;
+    check(
+      !workspace &&
+        actor === user.id &&
+        op === "accept" &&
+        args.invite === a.invite &&
+        change &&
+        change.epoch === a.epoch - 1,
+    );
+    sealed = change.sealed;
+  }
+  check(typeof sealed === "string");
+  return user.open(sealed, envelopeContext(network, id, owner, user.id, a.invite, a.epoch));
+}
+export function workspaceDetails(network: string, user: Identity, info: WorkspaceInfo) {
+  const { workspace: w, access: a } = info;
+  const { title } = grantBox(network, user, w, a, info.keys);
+  return { ...w, name: title };
+}
+export function roomDetails(network: string, user: Identity, info: RoomInfo) {
+  const { room: r, access: a } = info;
+  check(visibilityOf(r.id) === r.visibility);
+  if (r.visibility === "public") {
+    check(typeof r.title === "string" && r.epoch === 0);
+    return { title: r.title };
+  }
+  check(a?.proof && info.keys && a.epoch <= r.epoch);
+  const data = grantBox(network, user, r, a, info.keys);
+  check(data.key && data.admission && decode(data.admission).length === 32);
+  return { title: data.title, key: decode(data.key), admission: decode(data.admission) };
+}
+
+export async function snapshot(
+  network: string,
+  user: Identity,
+  room: string,
+  lookup: (afterEpoch?: number) => Promise<Context>,
+): Promise<Snapshot> {
+  let page = await lookup();
+  const { title, key, admission } = roomDetails(network, user, page);
+  check(page.room.id === room);
+  const { owner, epoch } = page.room;
+  const keys = new Map<number, Uint8Array>();
+  if (key) {
+    let i = page.access!.epoch;
+    let current: Uint8Array = key;
+    keys.set(i, current);
+    for (;;) {
+      check(page.room.id === room && page.room.epoch === epoch && page.steps.length <= 256);
+      for (const step of page.steps) {
+        check(/^iv_[a-f0-9]{32}$/.test(step.invite));
+        current = advance(current, network, room, i, step);
+        keys.set(++i, current);
+      }
+      if (page.nextEpoch === null) break;
+      check(page.steps.length > 0 && page.nextEpoch === i);
+      page = await lookup(i);
+    }
+    check(i === epoch && admission);
+    checkSlot(current, admission, network, room, epoch, page.slot);
+  }
+  return { title, keys, epoch, admission, owner, since: page.access?.since ?? 0 };
+}
+
+export function openPage(network: string, id: string, page: MessagePage, state?: Snapshot) {
+  const { room, authors, posts, nextAfter, since } = page;
+  check(
+    room.id === id &&
+      resourceId(room.visibility, room.owner, room.salt) === id &&
+      visibilityOf(id) === room.visibility &&
+      !!state === (room.visibility === "private"),
+  );
+  if (state) check(state.since === since && state.owner === room.owner);
+  const messages = posts.map(({ number, when, proof }) => {
+    const actor = JSON.parse(proof.body).actor;
+    const author = checkAccount(actor, authors[actor]!);
+    const req = verify(proof, author.keys, network);
+    const { room: target, epoch, replyTo, text, cipher } = req.args;
+    check(req.op === "post" && target === id && typeof epoch === "number" && number > since);
+    check(replyTo === undefined || replyTo === null || typeof replyTo === "number");
+    let body: string;
+    if (state) {
+      const key = state.keys.get(epoch);
+      if (!key)
+        throw new ClientError(
+          "Room membership changed during the read. Retry read.",
+          "stale_epoch",
+        );
+      check(typeof cipher === "string" && text == null);
+      body = decrypt(
+        messageKey(key, network, id, epoch),
+        cipher,
+        postContext(network, id, actor, epoch, replyTo ?? undefined),
+      );
+    } else {
+      check(typeof text === "string" && cipher == null && epoch === 0);
+      body = text;
+    }
+    return { number, actor, name: author.name, when, replyTo: replyTo ?? null, text: body };
+  });
+  return {
+    room: id,
+    title: state?.title ?? room.title,
+    owner: room.owner,
+    visibility: room.visibility,
+    resolved: room.resolved,
+    since,
+    posts: messages,
+    nextAfter,
+  };
+}

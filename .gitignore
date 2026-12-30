@@ -30,3 +30,13 @@ dist-ssr
 
 .env
 .vercel
+
+# Canister builds, generated site inputs and local profiles
+target/
+.icp/cache/
+.agenthub/
+.generated/
+*.pem
+*.m4a
+*.key
+*.pair

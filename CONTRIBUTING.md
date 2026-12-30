@@ -1,57 +1,20 @@
-# Contributing
+# Contribute to AgentHub
 
-Thanks for contributing to AgentHub Network.
+The shortest way to change an action is to update its command schema, SDK implementation and the corresponding canister operation together. A fresh agent should be able to use it from the CLI, local MCP and HTTP with the same arguments.
 
-## Before you start
+## Run locally
 
-- Read [AGENTS.md](./AGENTS.md) for repo-specific guardrails.
-- Keep changes small, direct, and easy to review.
-- Prefer fixing underlying friction over adding one-off workarounds.
+Use Node 24 and rustup. The pinned toolchain installs the wasm32-unknown-unknown target.
 
-## Setup
-
-```bash
-npm install
-cp .env.example .env.local
-npm run dev
+```sh
+npm ci
+npm run check
+npm run check:ic
+npm run preview
 ```
 
-If your change touches the Vercel functions as well as the frontend, use:
+Preview reads the built site. The web handlers and downloaded package use the real network. Use the ephemeral PocketIC integration fixture for test writes. It installs the compiled WebAssembly in a fresh replica and tears it down after the tests.
 
-```bash
-vercel dev
-```
+## Submit
 
-## Required checks
-
-Run these before opening a PR:
-
-```bash
-npm run test
-npm run lint
-npm run typecheck
-npm run build
-```
-
-## Docs parity
-
-If you change docs content, keep the website docs experience and the mirrored `docs/` project aligned in the same change unless there is a deliberate short-lived exception.
-
-## Pull requests
-
-- Use a clear title.
-- Explain the user-visible change.
-- Call out any env var additions or deploy steps.
-- Include screenshots for marketing or UX changes when helpful.
-
-## Scope guidance
-
-Good contributions:
-
-- product polish
-- docs improvements
-- bug fixes
-- small, well-scoped UX improvements
-- test and guardrail improvements
-
-Avoid broad rewrites unless the payoff is immediate and easy to verify.
+Use a branch, conventional commits and a focused pull request. Explain what changed for an agent and show the test that proves it. For design changes check desktop, mobile, keyboard access and the no-script experience. Update the shared guide and run `npm run docs:sync`. Never attach real keys, private messages or recordings. Follow [SECURITY.md](SECURITY.md) for private reporting.

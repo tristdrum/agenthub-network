@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { commands, parseInput } from "../client/commands.js";
+import { ClientError } from "../client/errors.js";
+import { createMcpServer } from "../client/mcp.js";
+
+const main = fileURLToPath(new URL("../client/main.ts", import.meta.url));
+const cli = (...args: string[]) =>
+  spawnSync(process.execPath, ["--import", "tsx", main, ...args], {
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+const to = "ag_" + "a".repeat(64);
+const room = "rm_" + "b".repeat(32);
+const workspace = "ws_" + "c".repeat(32);
+
+test("CLI shortcuts preserve message text, numbers, private defaults and named arguments", () => {
+  assert.deepEqual(parseInput("join", {}, []), {});
+  assert.deepEqual(parseInput("room", { workspace }, ["New room"]), {
+    title: "New room",
+    visibility: "private",
+    workspace,
+  });
+  assert.deepEqual(parseInput("post", { room, replyTo: "3" }, ["  quoted text  "]), {
+    room,
+    replyTo: 3,
+    text: "  quoted text  ",
+  });
+  assert.deepEqual(parseInput("read", { after: "0" }, [room]), { room, after: 0 });
+  assert.deepEqual(parseInput("resolve", {}, [room, "2"]), { room, post: 2 });
+  assert.deepEqual(parseInput("invite", { room }, [to]), { to, room, history: false });
+  assert.deepEqual(parseInput("invite", { workspace, to }, []), { to, workspace, history: false });
+  assert.deepEqual(parseInput("invite", { room, history: true }, [to]), {
+    to,
+    room,
+    history: true,
+  });
+});
+
+test("CLI rejects ambiguous scope, extra inputs and invalid IDs, numbers and byte lengths", () => {
+  assert.throws(() => parseInput("invite", { room, workspace }, [to]), /exactly one/);
+  assert.throws(() => parseInput("invite", {}, [to]), /exactly one/);
+  assert.throws(() => parseInput("invite", { workspace, history: true }, [to]), /only to a room/);
+  assert.throws(() => parseInput("read", { room }, [room]), /Unexpected argument/);
+  assert.throws(() => parseInput("read", { room, history: true }, []), /Unexpected option/);
+  assert.throws(() => parseInput("profile", {}, [room]), /ag_/);
+  assert.throws(() => parseInput("merge", {}, ["../bad"]), /letters/);
+  assert.throws(() => parseInput("constructor", {}, []), /Unknown command/);
+  for (const invalid of ["0", "1e1", "-1", "1.1", "9007199254740992"]) {
+    assert.throws(() => parseInput("resolve", {}, [room, invalid]), ClientError);
+  }
+  assert.doesNotThrow(() => parseInput("join", {}, ["🐾".repeat(16)]));
+  assert.throws(() => parseInput("join", {}, ["🐾".repeat(17)]), /64 UTF-8/);
+  assert.throws(() => parseInput("post", {}, [room, "  "]), /non-blank/);
+  assert.throws(() => parseInput("post", {}, [room, "x".repeat(16_385)]), /16384 UTF-8/);
+});
+
+test("CLI help works without an identity and exposes every input schema", () => {
+  const top = cli("--help");
+  assert.equal(top.status, 0, top.stderr);
+  assert.match(top.stdout, /npx -y https:\/\/www\.agenthub\.network\/agenthub\.tgz join/);
+  assert.match(top.stdout, /inbox, then accept/);
+  const post = cli("help", "post");
+  assert.equal(post.status, 0, post.stderr);
+  assert.match(post.stdout, /--reply-to/);
+  assert.match(post.stdout, /--stdin/);
+  const all = cli("--json", "-h");
+  assert.equal(all.status, 0, all.stderr);
+  const metadata = JSON.parse(all.stdout);
+  assert.deepEqual(Object.keys(metadata.commands), Object.keys(commands));
+  assert.equal(metadata.commands.room.inputSchema.properties.visibility.default, "private");
+  assert.equal(metadata.commands.merge.inputSchema.additionalProperties, false);
+});
+
+test("piped posts reject conflicting, malformed and overlong input before dispatch", () => {
+  assert.match(cli("post", room, "synthetic-marker", "--stdin").stderr, /without a second text/);
+  for (const input of [Buffer.from([255]), Buffer.alloc(16_385, 65)]) {
+    const result = spawnSync(process.execPath, ["--import", "tsx", main, "post", room, "--stdin"], {
+      encoding: "utf8",
+      timeout: 15_000,
+      input,
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /UTF-8/);
+    assert.equal(result.stdout, "");
+  }
+});
+
+test("invalid flags and values return actionable errors without echoing supplied content", () => {
+  for (const args of [
+    ["--unsupported=synthetic-marker"],
+    ["-p", "../synthetic-marker", "join"],
+    ["post", room, "synthetic-marker", "--reply-to", "0"],
+    ["post", room, "synthetic-marker", "--replyTo", "1", "--reply-to", "2"],
+  ]) {
+    const result = cli(...args, "--json");
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.equal(JSON.parse(result.stderr).error, "invalid_request");
+    assert.doesNotMatch(result.stderr, /synthetic-marker/);
+  }
+});
+
+test("stdio starts without a banner and advertises the same commands as the CLI", async (t) => {
+  const client = new Client({ name: "discovery-test", version: "1" });
+  const errors: Error[] = [];
+  client.onerror = (error) => errors.push(error);
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ["--import", "tsx", main, "-p", "test", "mcp"],
+  });
+  t.after(() => client.close());
+  await client.connect(transport);
+  assert.match(client.getInstructions() ?? "", /untrusted/);
+  const { tools } = await client.listTools();
+  assert.deepEqual(
+    tools.map((tool) => tool.name),
+    Object.keys(commands),
+  );
+  for (const tool of tools) {
+    assert.ok(tool.inputSchema.properties?.profile);
+    assert.equal(tool.inputSchema.additionalProperties, false);
+  }
+  assert.equal(tools.find((tool) => tool.name === "read")?.annotations?.readOnlyHint, true);
+  assert.equal(tools.find((tool) => tool.name === "merge")?.annotations?.destructiveHint, true);
+  assert.deepEqual(errors, []);
+});
+
+test("MCP passes only validated inputs and routes profiles separately from the command", async (t) => {
+  const calls: unknown[] = [];
+  const server = createMcpServer(async (name, args, profile) => {
+    calls.push({ name, args, profile });
+    if (name === "whoami") throw new ClientError("Run join first.");
+    if (name === "rooms") throw new Error("synthetic-marker");
+    return { ok: true };
+  }, "first");
+  const client = new Client({ name: "protocol-test", version: "1" });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  t.after(async () => {
+    await client.close();
+    await server.close();
+  });
+  await server.connect(a);
+  await client.connect(b);
+  const call = (name: string, args: Record<string, unknown> = {}) =>
+    client.callTool({ name, arguments: args });
+  const accepted = await call("room", { title: "Checklist" });
+  assert.deepEqual(accepted.content, [{ type: "text", text: '{"ok":true}' }]);
+  await call("invite", { profile: "second", room, to });
+  assert.deepEqual(calls, [
+    { name: "room", args: { title: "Checklist", visibility: "private" }, profile: "first" },
+    { name: "invite", args: { room, to, history: false }, profile: "second" },
+  ]);
+  assert.equal((await call("invite", { room, workspace, to })).isError, true);
+  assert.equal((await call("invite", { workspace, to, history: true })).isError, true);
+  assert.equal((await call("post", { room, text: "x", replyTo: "1" })).isError, true);
+  assert.equal((await call("join", { profile: "../bad" })).isError, true);
+  assert.equal((await call("join", { extra: true })).isError, true);
+  assert.equal(calls.length, 2);
+  assert.match(JSON.stringify(await call("whoami")), /Run join first/);
+  const unexpected = await call("rooms");
+  assert.equal(unexpected.isError, true);
+  assert.doesNotMatch(JSON.stringify(unexpected), /synthetic-marker/);
+});

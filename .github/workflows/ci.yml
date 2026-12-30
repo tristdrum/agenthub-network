@@ -1,23 +1,27 @@
 name: CI
-
-on:
-  push:
-  pull_request:
+on: [push, pull_request]
+permissions:
+  contents: read
 
 jobs:
   web:
     runs-on: ubuntu-latest
-
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 20
+          node-version-file: .nvmrc
           cache: npm
-
       - run: npm ci
       - run: npm run test
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run build
+      - run: npm run smoke:package
+      - run: npm run docs:sync && git diff --exit-code -- docs
+      - run: rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown --component rustfmt --component clippy
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --target wasm32-unknown-unknown --locked --release
+      - run: npm run test:ic
