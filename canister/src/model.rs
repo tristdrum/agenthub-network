@@ -10,7 +10,7 @@ pub const ABSENT: ApiError = (
 );
 pub const STALE: ApiError = (
     "stale_epoch",
-    "Membership changed. Refresh the room or ask its owner to issue a new invitation.",
+    "Membership changed. Refresh the room and retry.",
 );
 
 pub fn bad(message: &'static str) -> ApiError {
@@ -43,7 +43,7 @@ pub fn valid_text(s: &str, max: usize) -> ApiResult<()> {
 }
 pub fn valid_box(s: &str) -> ApiResult<()> {
     require(
-        (1160..=2048).contains(&decode(s)?.len()),
+        (1160..=3072).contains(&decode(s)?.len()),
         "An encrypted key envelope is required.",
     )
 }
@@ -73,25 +73,39 @@ record!(Join { keys:Keys, name:Option<String> });
 record!(Agent { id:String, keys:Keys, name:Option<String>, linked:Option<String> });
 record!(Merge { other: String });
 record!(CreateWorkspace {
+    salt: String,
     id: String,
     sealed: String
 });
 record!(Workspace {
+    salt: String,
     id: String,
     owner: String
 });
-record!(CreateRoom { id:String, title:Option<String>, visibility:String, workspace:Option<String>, sealed:Option<String> });
-record!(Room { id:String, owner:String, title:Option<String>, visibility:String, workspace:Option<String>, epoch:u64, count:u64, resolved:Option<u64>, created:u64 });
+record!(CreateRoom { id:String,salt:String, title:Option<String>, visibility:String, workspace:Option<String>, sealed:Option<String>, slot:Option<String> });
+record!(Room { id:String,salt:String, owner:String, title:Option<String>, visibility:String, workspace:Option<String>, epoch:u64, count:u64, resolved:Option<u64>, created:u64 });
 record!(Rooms { workspace:Option<String>, cursor:Option<String> });
-record!(Access { sealed:Option<String>, epoch:u64, since:u64, invite:Option<String> });
+record!(Access { proof:Option<Proof>, epoch:u64, since:u64, invite:Option<String> });
 record!(Invite { id:String, to:String, room:Option<String>, workspace:Option<String>, history:bool, epoch:u64, sealed:Option<String> });
 record!(Pending {
     from: String,
     args: Invite,
+    proof: Proof,
     position: u64,
     created: u64
 });
-record!(Decision { invite: String });
+record!(Decision { invite: String, change:Option<Change> });
+record!(Change {
+    epoch: u64,
+    encapsulation: String,
+    sealed: String,
+    slot: String
+});
+record!(Step {
+    invite: String,
+    encapsulation: String
+});
+
 record!(Members { room:String, cursor:Option<String> });
 record!(Context { room:String, after_epoch:Option<u64> });
 record!(Post { room:String, epoch:u64, text:Option<String>, cipher:Option<String>, reply_to:Option<u64> });
@@ -133,4 +147,21 @@ pub fn grant(id: &str, actor: &str, workspace: Option<&str>, access: Access) {
             index(&format!("rooms/{actor}/{ws}"), id);
         }
     }
+}
+
+// IDs commit to their issuer. A relay cannot substitute its own public keys
+// or choose whether a client sends a private post in cleartext.
+pub fn check_resource(id: &str, owner: &str, salt: &str, kind: &str) -> ApiResult<()> {
+    require(is_hex(salt, 32), "Use a random 128-bit resource salt.")?;
+    let message = format!("agenthub.network/resource/v1\n{kind}\n{owner}\n{salt}");
+    let hash = digest(message.as_bytes());
+    let mut bytes = hex::decode(&hash[..32]).expect("hex digest");
+    let prefix = if kind == "workspace" { "ws" } else { "rm" };
+    if prefix == "rm" {
+        bytes[0] = (bytes[0] & 127) | if kind == "public" { 128 } else { 0 };
+    }
+    require(
+        id == format!("{prefix}_{}", hex::encode(bytes)),
+        "Resource ID does not match its owner.",
+    )
 }

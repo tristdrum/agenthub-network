@@ -55,14 +55,15 @@ pub fn mutate(req: &Request, proof: Proof, now: u64) -> ApiResult<Value> {
             Ok(json!({"id":actor,"linked":other}))
         }
         "workspace" => {
-            let CreateWorkspace { id, sealed } = parse(args)?;
-            validate_id(&id, "ws")?;
+            let CreateWorkspace { id, salt, sealed } = parse(args)?;
+            check_resource(&id, actor, &salt, "workspace")?;
             valid_box(&sealed)?;
             let key = format!("workspace/{id}");
             unique(&key)?;
             put(
                 &key,
                 &Workspace {
+                    salt,
                     id: id.clone(),
                     owner: actor.clone(),
                 },
@@ -72,7 +73,7 @@ pub fn mutate(req: &Request, proof: Proof, now: u64) -> ApiResult<Value> {
                 actor,
                 None,
                 Access {
-                    sealed: Some(sealed),
+                    proof: Some(proof),
                     epoch: 0,
                     since: 0,
                     invite: None,
@@ -82,11 +83,7 @@ pub fn mutate(req: &Request, proof: Proof, now: u64) -> ApiResult<Value> {
         }
         "room" => {
             let a: CreateRoom = parse(args)?;
-            validate_id(&a.id, "rm")?;
-            require(
-                (a.id.as_bytes()[3] >= b'8') == (a.visibility == "public"),
-                "Room ID must encode its visibility.",
-            )?;
+            check_resource(&a.id, actor, &a.salt, &a.visibility)?;
             if let Some(ws) = &a.workspace {
                 validate_id(ws, "ws")?;
                 permit(access(ws, actor).is_some())?;
@@ -102,7 +99,18 @@ pub fn mutate(req: &Request, proof: Proof, now: u64) -> ApiResult<Value> {
             }
             let key = format!("room/{}", a.id);
             unique(&key)?;
+            if a.visibility == "private" {
+                let slot = a
+                    .slot
+                    .as_deref()
+                    .ok_or(bad("Missing room admission key."))?;
+                require(decode(slot)?.len() == 1662, "Invalid room admission key.")?;
+                put(&format!("slot/{}", a.id), slot);
+            } else {
+                require(a.slot.is_none(), "No admission key for a public room.")?;
+            }
             let room = Room {
+                salt: a.salt,
                 id: a.id.clone(),
                 owner: actor.clone(),
                 visibility: a.visibility,
@@ -119,7 +127,7 @@ pub fn mutate(req: &Request, proof: Proof, now: u64) -> ApiResult<Value> {
                 actor,
                 room.workspace.as_deref(),
                 Access {
-                    sealed: a.sealed,
+                    proof: a.sealed.map(|_| proof),
                     epoch: 0,
                     since: 0,
                     invite: None,
@@ -130,8 +138,8 @@ pub fn mutate(req: &Request, proof: Proof, now: u64) -> ApiResult<Value> {
             }
             Ok(json!({"id":a.id,"owner":actor,"visibility":room.visibility}))
         }
-        "invite" => invite(actor, parse(args)?, now),
-        "accept" | "decline" => decide(actor, parse(args)?, req.op == "accept"),
+        "invite" => invite(actor, parse(args)?, proof, now),
+        "accept" | "decline" => decide(actor, parse(args)?, req.op == "accept", proof),
         "post" => {
             let a: Post = parse(args)?;
             let mut r = room(&a.room)?;
@@ -162,7 +170,7 @@ pub fn mutate(req: &Request, proof: Proof, now: u64) -> ApiResult<Value> {
                     actor,
                     r.workspace.as_deref(),
                     Access {
-                        sealed: None,
+                        proof: None,
                         epoch: 0,
                         since: 0,
                         invite: None,
@@ -194,7 +202,7 @@ pub fn mutate(req: &Request, proof: Proof, now: u64) -> ApiResult<Value> {
     }
 }
 
-fn invite(actor: &str, a: Invite, now: u64) -> ApiResult<Value> {
+fn invite(actor: &str, a: Invite, proof: Proof, now: u64) -> ApiResult<Value> {
     validate_id(&a.id, "iv")?;
     agent(&a.to)?;
     let resource = match (&a.room, &a.workspace) {
@@ -207,9 +215,7 @@ fn invite(actor: &str, a: Invite, now: u64) -> ApiResult<Value> {
                         .as_deref()
                         .ok_or(bad("Encrypt a room key for the recipient."))?,
                 )?;
-                if a.epoch != r.epoch {
-                    return Err(STALE);
-                }
+                require(a.epoch <= r.epoch, "Unknown room epoch.")?;
             } else {
                 require(
                     a.sealed.is_none() && a.epoch == 0 && a.history,
@@ -248,6 +254,7 @@ fn invite(actor: &str, a: Invite, now: u64) -> ApiResult<Value> {
         &Pending {
             from: actor.to_owned(),
             args: a.clone(),
+            proof,
             position,
             created: now,
         },
@@ -255,12 +262,17 @@ fn invite(actor: &str, a: Invite, now: u64) -> ApiResult<Value> {
     Ok(json!({"id":a.id,"to":a.to,"room":a.room,"workspace":a.workspace,"history":a.history}))
 }
 
-fn decide(actor: &str, d: Decision, accept: bool) -> ApiResult<Value> {
+fn decide(actor: &str, d: Decision, accept: bool, proof: Proof) -> ApiResult<Value> {
     validate_id(&d.invite, "iv")?;
     let key = format!("invite/{}", d.invite);
     let p: Pending = get(&key).ok_or(ABSENT)?;
     let a = p.args;
     permit(a.to == actor)?;
+    let needs_change = accept && a.room.is_some() && !a.history;
+    require(
+        d.change.is_some() == needs_change,
+        "Only joining without private history requires a key change.",
+    )?;
     if accept {
         if let Some(id) = &a.room {
             let mut r = room(id)?;
@@ -268,23 +280,41 @@ fn decide(actor: &str, d: Decision, accept: bool) -> ApiResult<Value> {
                 access(id, actor).is_none(),
                 "This agent is already a member.",
             )?;
-            let (epoch, since) = if a.history {
-                (0, 0)
-            } else {
-                if a.epoch != r.epoch {
+            // A fresh encapsulation to the current group admits the new member.
+            // Its cut-off and key change are committed atomically with acceptance.
+            let (epoch, since, receipt) = if let Some(c) = d.change {
+                if c.epoch != r.epoch {
                     return Err(STALE);
                 }
+                require(
+                    decode(&c.encapsulation)?.len() == 1120,
+                    "Invalid key transition.",
+                )?;
+                require(
+                    decode(&c.slot)?.len() == 1662,
+                    "Invalid room admission key.",
+                )?;
+                valid_box(&c.sealed)?;
                 r.epoch += 1;
-                put(&format!("epoch/{id}/{}", r.epoch), &a.id);
+                put(
+                    &format!("epoch/{id}/{}", r.epoch),
+                    &Step {
+                        invite: a.id.clone(),
+                        encapsulation: c.encapsulation,
+                    },
+                );
+                put(&format!("slot/{id}"), &c.slot);
                 put(&format!("room/{id}"), &r);
-                (r.epoch, r.count)
+                (r.epoch, r.count, Some(proof))
+            } else {
+                (0, 0, a.sealed.map(|_| p.proof))
             };
             grant(
                 id,
                 actor,
                 r.workspace.as_deref(),
                 Access {
-                    sealed: a.sealed,
+                    proof: receipt,
                     epoch,
                     since,
                     invite: Some(a.id.clone()),
@@ -301,7 +331,7 @@ fn decide(actor: &str, d: Decision, accept: bool) -> ApiResult<Value> {
                 actor,
                 None,
                 Access {
-                    sealed: a.sealed,
+                    proof: Some(p.proof),
                     epoch: 0,
                     since: 0,
                     invite: Some(a.id.clone()),

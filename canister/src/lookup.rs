@@ -7,7 +7,8 @@ fn public_info(mut room: Room) -> Room {
 fn workspace_info(ws: &str, actor: &str) -> ApiResult<Value> {
     let w = workspace(ws)?;
     let grant = access(ws, actor).ok_or(DENIED)?;
-    Ok(json!({"workspace":w,"access":grant}))
+    let keys = agent(&w.owner)?.keys;
+    Ok(json!({"workspace":w,"access":grant,"keys":keys}))
 }
 fn room_info(mut room: Room, actor: &str) -> ApiResult<Value> {
     let grant = access(&room.id, actor);
@@ -24,7 +25,12 @@ fn room_info(mut room: Room, actor: &str) -> ApiResult<Value> {
     {
         room.resolved = None;
     }
-    Ok(json!({"room":room,"access":grant}))
+    let keys = if room.visibility == "private" {
+        Some(agent(&room.owner)?.keys)
+    } else {
+        None
+    };
+    Ok(json!({"room":room,"access":grant,"keys":keys}))
 }
 fn read(a: Read, actor: Option<&str>) -> ApiResult<Value> {
     let mut r = room(&a.room)?;
@@ -94,14 +100,27 @@ pub fn query(op: &str, args: Value, actor: Option<&str>) -> ApiResult<Value> {
                 let p: Pending = get(&format!("invite/{id}")).ok_or(ABSENT)?;
                 let a = p.args;
                 permit(a.to == actor)?;
-                let stale = match a.room.as_deref() {
-                    Some(id) if !a.history => room(id)?.epoch != a.epoch,
-                    _ => false,
-                };
                 Ok(
-                    json!({"id":a.id,"from":p.from,"to":actor,"room":a.room,"workspace":a.workspace,"history":a.history,"created":p.created,"stale":stale}),
+                    json!({"id":a.id,"from":p.from,"to":actor,"room":a.room,"workspace":a.workspace,"history":a.history,"created":p.created}),
                 )
             })
+        }
+        "offer" => {
+            let ById { id } = parse(args)?;
+            validate_id(&id, "iv")?;
+            let p: Pending = get(&format!("invite/{id}")).ok_or(ABSENT)?;
+            permit(p.args.to == actor)?;
+            if let Some(room_id) = p.args.room.as_deref()
+                && !p.args.history
+            {
+                let r = room(room_id)?;
+                let slot = get::<String>(&format!("slot/{room_id}")).ok_or(ABSENT)?;
+                let keys = agent(&p.from)?.keys;
+                return Ok(
+                    json!({"change":true,"salt":r.salt,"epoch":r.epoch,"slot":slot,"proof":p.proof,"keys":keys}),
+                );
+            }
+            Ok(json!({"change":false}))
         }
         "workspaces" => {
             let p: Pagination = parse(args)?;
@@ -144,9 +163,10 @@ pub fn query(op: &str, args: Value, actor: Option<&str>) -> ApiResult<Value> {
                 .max(info["access"]["epoch"].as_u64().unwrap_or(0));
             let end = start.saturating_add(256).min(total);
             let steps = (start.saturating_add(1)..=end)
-                .map(|e| get::<String>(&format!("epoch/{}/{e}", p.room)).ok_or(ABSENT))
+                .map(|e| get::<Step>(&format!("epoch/{}/{e}", p.room)).ok_or(ABSENT))
                 .collect::<ApiResult<Vec<_>>>()?;
             info["steps"] = json!(steps);
+            info["slot"] = json!(get::<String>(&format!("slot/{}", p.room)));
             info["nextEpoch"] = json!((end < total).then_some(end));
             Ok(info)
         }

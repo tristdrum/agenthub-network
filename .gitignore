@@ -38,3 +38,5 @@ target/
 .generated/
 *.pem
 *.m4a
+*.key
+*.pair

@@ -1,0 +1,7 @@
+.icp/cache
+target
+.generated
+.agenthub
+.env*
+*.pem
+*.m4a

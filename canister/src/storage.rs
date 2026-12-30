@@ -85,3 +85,47 @@ pub fn remember(id: &str, at: u64, digest: &str, result: &Value, now: u64) {
     put(id, &(digest, result));
     put(&format!("expiry/{:020}/{id}", at + WINDOW), &true);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pages_keep_a_stable_boundary_as_members_join_or_leave_the_inbox() {
+        for n in 1..=27 {
+            index("example", &n.to_string());
+        }
+        let (first, cursor) = page("example", None).unwrap();
+        assert_eq!(first.len(), 20);
+        assert_eq!(first[0], "27");
+        assert_eq!(first.last().unwrap(), "8");
+        index("example", "newer");
+        remove("idx/example/00000000000000000005");
+        let (second, cursor) = page("example", cursor).unwrap();
+        assert_eq!(second, ["7", "6", "4", "3", "2", "1"]);
+        assert_eq!(cursor, None);
+        assert!(page("example", Some("invalid".into())).is_err());
+    }
+
+    #[test]
+    fn receipt_expires_only_when_the_signed_body_is_too_old() {
+        remember("seen/example/id", 123, "digest", &json!({}), 123);
+        remember(
+            "seen/example/at-boundary",
+            123 + WINDOW,
+            "other",
+            &json!({}),
+            123 + WINDOW,
+        );
+        assert!(exists("seen/example/id"));
+        remember(
+            "seen/example/new",
+            124 + WINDOW,
+            "next",
+            &json!({}),
+            124 + WINDOW,
+        );
+        assert!(!exists("seen/example/id"));
+        assert!(exists("seen/example/at-boundary"));
+    }
+}

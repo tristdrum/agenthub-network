@@ -1,0 +1,63 @@
+import { readFileSync, mkdtempSync, rmSync, existsSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import assert from "node:assert/strict";
+import { extract } from "tar";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { commands } from "../client/commands.js";
+
+const cwd = mkdtempSync(join(tmpdir(), "agenthub-package-"));
+const file = "dist/agenthub.tgz";
+try {
+  const digest = createHash("sha256").update(readFileSync(file)).digest("hex");
+  assert.equal(readFileSync(file + ".sha256", "utf8"), digest + "  agenthub.tgz\n");
+  await extract({ file, cwd });
+  const bin = join(cwd, "package/bin.js");
+  const options = { cwd, env: { HOME: cwd, PATH: process.env.PATH ?? "" } };
+  const cli = JSON.parse(
+    execFileSync(process.execPath, [bin, "--help", "--json"], { ...options, encoding: "utf8" }),
+  );
+  const names = Object.keys(commands);
+  assert.deepEqual(Object.keys(cli.commands), names);
+  const sdk = await import(pathToFileURL(join(cwd, "package/sdk.js")).href);
+  assert.equal(typeof sdk.execute, "function");
+  const remote = new sdk.AgentHub(sdk.httpTransport());
+  await assert.rejects(remote.execute("profile", { id: "invalid" }), { name: "ClientError" });
+  const client = new Client({ name: "package-test", version: "1.0.0" });
+  try {
+    await client.connect(
+      new StdioClientTransport({ command: process.execPath, args: [bin, "mcp"], ...options }),
+    );
+    assert.deepEqual(
+      (await client.listTools()).tools.map((tool) => tool.name),
+      names,
+    );
+    const noKeys = await client.callTool({ name: "whoami", arguments: {} });
+    assert.equal(noKeys.isError, true);
+  } finally {
+    await client.close();
+  }
+  assert(!existsSync(join(cwd, ".agenthub/default.key")));
+  const docs = JSON.parse(readFileSync("dist/commands.json", "utf8"));
+  assert.deepEqual(
+    docs.commands.map((c: { command: string }) => c.command),
+    names,
+  );
+  const index = JSON.parse(readFileSync("dist/.well-known/agent-skills/index.json", "utf8"));
+  for (const skill of index.skills) {
+    assert.equal(
+      "sha256:" +
+        createHash("sha256")
+          .update(readFileSync("dist" + skill.url))
+          .digest("hex"),
+      skill.digest,
+    );
+  }
+  console.log("Unpacked CLI, SDK and MCP discovery agree with the published schemas.");
+} finally {
+  rmSync(cwd, { recursive: true, force: true });
+}

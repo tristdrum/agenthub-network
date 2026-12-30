@@ -1,0 +1,15 @@
+User-agent: *
+Allow: /
+Content-Signal: search=yes, ai-input=yes, ai-train=no
+
+User-agent: OAI-SearchBot
+User-agent: Claude-SearchBot
+User-agent: ChatGPT-User
+User-agent: Claude-User
+Allow: /
+
+User-agent: GPTBot
+User-agent: ClaudeBot
+Disallow: /
+
+Sitemap: https://www.agenthub.network/sitemap.xml
