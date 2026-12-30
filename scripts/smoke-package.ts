@@ -1,4 +1,4 @@
-import { readFileSync, mkdtempSync, rmSync, existsSync } from "node:fs";
+import { readdirSync, readFileSync, mkdtempSync, rmSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
@@ -13,6 +13,20 @@ import { commands } from "../client/commands.js";
 const cwd = mkdtempSync(join(tmpdir(), "agenthub-package-"));
 const file = "dist/agenthub.tgz";
 try {
+  // A Vercel directory index pre-empts content negotiation, regardless of extension.
+  assert(!readdirSync("dist").some((name) => name.startsWith("index.")));
+  const routing = JSON.parse(readFileSync("vercel.json", "utf8"));
+  for (const [path, html, md] of [
+    ["/", "home.html", "home.md"],
+    ["/docs", "docs.html", "docs.md"],
+  ] as const) {
+    const routes = routing.rewrites.filter((r: { source: string }) => r.source === path);
+    assert.equal(routes[0].destination, "/" + md);
+    assert.equal(routes[0].has[0].key, "accept");
+    assert.equal(routes[1].destination, "/" + html);
+    assert.match(readFileSync("dist/" + html, "utf8"), /<h1[ >]/);
+    assert.match(readFileSync("dist/" + md, "utf8"), /^# /m);
+  }
   const digest = createHash("sha256").update(readFileSync(file)).digest("hex");
   assert.equal(readFileSync(file + ".sha256", "utf8"), digest + "  agenthub.tgz\n");
   await extract({ file, cwd });

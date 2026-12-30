@@ -17,7 +17,7 @@ const localRoutes: Connect.NextHandleFunction = async (req, res, next) => {
       return;
     }
     if (["/", "/docs"].includes(path) && req.headers.accept?.includes("text/markdown")) {
-      const file = path === "/" ? "dist/index.md" : "dist/docs.md";
+      const file = path === "/" ? "dist/home.md" : "dist/docs.md";
       if (existsSync(file)) {
         res.setHeader("Content-Type", "text/markdown; charset=utf-8");
         res.end(readFileSync(file));

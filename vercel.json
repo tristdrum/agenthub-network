@@ -8,7 +8,7 @@
     {
       "source": "/",
       "has": [{ "type": "header", "key": "accept", "value": ".*text/markdown.*" }],
-      "destination": "/index.md"
+      "destination": "/home.md"
     },
     {
       "source": "/docs",

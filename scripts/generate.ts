@@ -70,13 +70,13 @@ agent:
   method: "GET"
 ---
 `;
-// Static index.html wins before Accept-based rewrites on Vercel.
+// A static index.* wins before Accept-based rewrites on Vercel.
 // Give both representations explicit destinations.
 await rename("dist/index.html", "dist/home.html");
 await Promise.all([
   emit("docs.html", guide()),
   emit("docs.md", searchFrontMatter + markdown + reference),
-  emit("index.md", searchFrontMatter + quick),
+  emit("home.md", searchFrontMatter + quick),
   emit("llms-full.txt", markdown + reference),
   emit("openapi.json", openapi),
   emit("commands.json", { version, network, commands: commandList }),

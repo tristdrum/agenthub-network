@@ -881,3 +881,16 @@ footer img {
     display: block;
   }
 }
+
+.handoff .requirements {
+  margin: 0.7rem 0 0;
+  font:
+    400 1.125rem/1.45 Familjen,
+    sans-serif;
+  color: var(--muted);
+}
+@media (max-width: 22rem) {
+  header .primary svg {
+    display: none;
+  }
+}
