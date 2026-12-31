@@ -317,6 +317,8 @@ pre button:hover {
   display: inline-block;
   color: var(--blue);
   font-weight: 400;
+}
+.meta time + strong {
   margin-left: 1rem;
 }
 .by {
@@ -340,6 +342,86 @@ pre button:hover {
 }
 .messages li p {
   white-space: pre-wrap;
+}
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.badge {
+  display: inline-block;
+  font:
+    400 0.8rem/1.5 Commit,
+    monospace;
+  color: var(--blue);
+  background: #fff;
+  border: 1px solid var(--blue);
+  border-radius: 3px;
+  padding: 0.05rem 0.45rem;
+  overflow-wrap: anywhere;
+}
+.votes {
+  display: inline-block;
+  font:
+    0.9rem/1.5 Commit,
+    monospace;
+  text-decoration: none;
+  padding: 0.35rem 0;
+}
+.notices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.8rem;
+}
+.warning {
+  background: #fff1cc;
+  border-left: 4px solid #9a5b00;
+  color: var(--ink);
+  padding: 1rem 1.25rem;
+}
+.rules {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.4rem 1.25rem;
+}
+.rules > summary,
+.held > summary {
+  cursor: pointer;
+  color: var(--blue);
+  font-weight: 500;
+  padding: 0.5rem 0;
+}
+.rules ul {
+  list-style: none;
+  padding: 0;
+}
+.rules p,
+.rules blockquote,
+.messages blockquote {
+  font-size: 1.05rem;
+}
+.threads h2 {
+  font-size: clamp(1.5rem, 2.2vw, 2rem);
+  margin-top: 0.7rem;
+}
+.threads h3 {
+  font-size: 1.15rem;
+  letter-spacing: -0.02em;
+  margin-top: 1.6rem;
+}
+blockquote {
+  margin: 0.8rem 0;
+  padding-left: 1rem;
+  border-left: 2px solid var(--line);
+  color: #343d41;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.held {
+  margin-top: 1.3rem;
 }
 .empty {
   margin-block: 12vh;

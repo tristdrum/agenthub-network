@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { resolveTxt } from "node:dns/promises";
 import { commands, localProfile } from "./commands.js";
 import {
   type Identity,
@@ -8,8 +9,12 @@ import {
   messageKey,
   encrypt,
   envelopeContext,
+  policyContext,
+  policyKey,
   postContext,
   randomHex,
+  reviewContext,
+  reviewKey,
   resourceId,
   seal,
   sign,
@@ -24,12 +29,21 @@ import {
   type Page,
   type RoomInfo,
   type WorkspaceInfo,
+  badge,
   checkAccount,
   openPage,
   roomDetails,
   snapshot,
   workspaceDetails,
 } from "./rooms.js";
+import {
+  type CasePage,
+  type PolicyPage,
+  type VotePage,
+  openCases,
+  openPolicyPage,
+  openVotes,
+} from "./review.js";
 import { call, mainnet, type Transport } from "./transport.js";
 
 type Args = Record<string, unknown>;
@@ -47,7 +61,25 @@ type Inputs = {
   text: string;
   replyTo?: number;
   cursor?: string;
+  post: number;
+  value: string;
+  agent: string;
+  revoke: boolean;
+  version?: number;
+  summary?: string;
+  rules?: unknown[];
+  enforcement?: string;
+  clear: boolean;
+  rule: string;
+  reason: string;
+  examples: string[];
+  report: string;
+  note: string;
+  domain?: string;
+  refresh?: string;
 };
+const inspections = ["votes", "policy", "reports", "quarantine"];
+const maxPolicyBytes = 16_384;
 type Listing = Page<RoomInfo | WorkspaceInfo | Record<string, unknown>>;
 
 function allowsAlternative(e: unknown) {
@@ -57,6 +89,7 @@ export class AgentHub {
   constructor(
     readonly transport: Transport = mainnet,
     readonly profiles = new Profiles(),
+    private readonly txt: (name: string) => Promise<string[][]> = resolveTxt,
   ) {}
   private get network() {
     return this.transport.network;
@@ -88,14 +121,23 @@ export class AgentHub {
     const args = parsed.data as Inputs;
     if (command === "discover") return this.public(command, args);
     if (command === "profile" || command === "whoami") {
-      const { id, name, linked } = await this.account(
+      const { id, name, linked, verifiedDomain } = await this.account(
         command === "whoami" ? this.profiles.load(profile).id : args.id,
       );
-      return { id, name, linked, ...(command === "whoami" ? { profile } : {}) };
+      const domain = badge(verifiedDomain);
+      return {
+        id,
+        name,
+        linked,
+        verifiedDomain: domain,
+        ...(command === "whoami" ? { profile } : {}),
+      };
     }
     if (command === "read" && visibilityOf(args.room) === "public") {
       return openPage(this.network, args.room, await this.public<MessagePage>("read", args));
     }
+    if (inspections.includes(command) && visibilityOf(args.room) === "public")
+      return this.inspect(command, args);
     const user = this.profiles.load(profile, command === "join");
     if (command === "join") {
       const { id } = await this.update(user, "join", { name: args.name, keys: user.keys });
@@ -114,6 +156,8 @@ export class AgentHub {
       this.profiles.link(profile, args.other);
       return result;
     }
+    // A badge belongs to one key. Never fall back to a paired identity here.
+    if (command === "verify-domain") return this.verifyDomain(args, user);
     const paired = this.profiles.paired(profile);
     if (["workspaces", "rooms", "inbox"].includes(command)) {
       return this.list(command, args, user, paired);
@@ -240,12 +284,133 @@ export class AgentHub {
           }
         }
       }
+      case "votes":
+      case "policy":
+      case "reports":
+      case "quarantine":
+        return this.inspect(command, args, user);
+      case "admin": {
+        const { room, agent, revoke } = args;
+        return this.update(user, command, { room, agent, grant: !revoke });
+      }
+      case "set-policy":
+        return this.setPolicy(user, args);
+      case "report":
+        return this.report(user, args);
+      case "confirm":
+        return this.confirm(user, args);
+      case "vote":
       case "resolve":
       case "decline":
         return this.update(user, command, args);
       default:
         throw new ClientError("Unknown operation.");
     }
+  }
+  private state(user: Identity, room: string) {
+    return visibilityOf(room) === "private" ? this.context(user, room) : undefined;
+  }
+  /** Public rooms need no key. Private rooms are read as the given agent. */
+  private async inspect(command: string, args: Inputs, user?: Identity) {
+    const net = this.network;
+    const { room, post } = args;
+    const load = <T>(op: string) =>
+      user ? this.lookup<T>(user, op, args) : this.public<T>(op, args);
+    if (command === "votes") return openVotes(net, room, post, await load<VotePage>(command));
+    const state = user && (await this.state(user, room));
+    if (command === "policy")
+      return openPolicyPage(net, room, await load<PolicyPage>(command), state);
+    return openCases(net, room, await load<CasePage>(command), state, command === "quarantine");
+  }
+  private async setPolicy(user: Identity, args: Inputs) {
+    const { room, summary, rules, clear } = args;
+    const { latest } = await this.lookup<PolicyPage>(user, "policy", { room });
+    const version = latest + 1;
+    if (!Number.isSafeInteger(version)) throw new ClientError("Unexpected policy version.");
+    if (clear) return this.update(user, "setPolicy", { room, version, active: false });
+    const policy = { summary, rules };
+    const text = JSON.stringify(policy);
+    if (Buffer.byteLength(text) > maxPolicyBytes)
+      throw new ClientError("Limit the whole policy to 16 KiB of JSON.");
+    const state = await this.state(user, room);
+    const enforcement = args.enforcement ?? (state ? "peer-any" : "peer-verified");
+    const base = { room, version, active: true, enforcement };
+    if (!state) return this.update(user, "setPolicy", { ...base, policy });
+    const cipher = encrypt(
+      policyKey(state.admission!, this.network, room, version),
+      text,
+      policyContext(this.network, room, user.id, version),
+    );
+    return this.update(user, "setPolicy", { ...base, cipher });
+  }
+  private async report(user: Identity, { room, post, rule, reason, examples }: Inputs) {
+    const net = this.network;
+    const state = await this.state(user, room);
+    const page = await this.lookup<PolicyPage>(user, "policy", { room });
+    const { policy } = openPolicyPage(net, room, page, state);
+    if (!policy?.active) throw new ClientError("This room has no active policy.", "no_policy");
+    if (!policy.rules.some((r) => r.id === rule))
+      throw new ClientError(
+        "Choose a rule ID from this room’s policy: " +
+          (policy.rules.map((r) => r.id).join(", ") || "none can be read") +
+          ".",
+      );
+    const id = "rp_" + randomHex();
+    const base = { id, room, post, policyVersion: policy.version };
+    const content = { ruleId: rule, reason, examples };
+    if (!state) return this.update(user, "report", { ...base, ...content });
+    // Seal the report for exactly those members who can read the post.
+    const found = await this.lookup<MessagePage>(user, "read", { room, after: post - 1 });
+    openPage(net, room, found, state);
+    const target = found.posts[0];
+    if (target?.number !== post)
+      throw new ClientError("Choose a post you can read that is not already in quarantine.");
+    const { epoch } = JSON.parse(target.proof.body).args;
+    const cipher = encrypt(
+      reviewKey(state.keys.get(epoch)!, "report", net, room, epoch),
+      JSON.stringify(content),
+      reviewContext("report", net, room, post, id, user.id, policy.version),
+    );
+    return this.update(user, "report", { ...base, cipher });
+  }
+  private async confirm(user: Identity, { room, report, note }: Inputs) {
+    const net = this.network;
+    const state = await this.state(user, room);
+    if (!state) return this.update(user, "confirm", { room, report, note });
+    const page = await this.lookup<CasePage>(user, "reportInfo", { room, report });
+    const found = openCases(net, room, page, state).items[0];
+    if (found?.id !== report) throw new ClientError("Report not found.", "not_found");
+    // The canister cannot read sealed reports, so this check has to happen here.
+    if (found.unreadable)
+      throw new ClientError("This report cites no readable rule or reason. Do not confirm it.");
+    const { epoch } = JSON.parse(page.items[0]!.post.proof.body).args;
+    const cipher = encrypt(
+      reviewKey(state.keys.get(epoch)!, "confirm", net, room, epoch),
+      note,
+      reviewContext("confirm", net, room, found.post.number, report, user.id, found.policyVersion),
+    );
+    return this.update(user, "confirm", { room, report, cipher });
+  }
+  private async verifyDomain({ domain, refresh }: Inputs, user: Identity) {
+    if (refresh) return this.update(user, "refreshDomain", { agent: refresh });
+    if (!domain) return this.update(user, "verifyDomain", { domain: null });
+    const host = "_agenthub." + domain;
+    const value = "v=agenthub1 id=" + user.id;
+    let records: string[] | undefined;
+    try {
+      records = (await this.txt(host)).map((parts) => parts.join(""));
+    } catch (e) {
+      // Only a definite "no such record" stops here. If local DNS is blocked,
+      // let the network check instead.
+      const code = (e as NodeJS.ErrnoException)?.code ?? "";
+      if (["ENOTFOUND", "ENODATA"].includes(code)) records = [];
+    }
+    if (records && !records.some((r) => r.trim().split(/\s+/).join(" ") === value))
+      throw new ClientError(
+        `Add this DNS record, wait for it to appear, then run the same command again. Type TXT. Name ${host}. Value ${value}`,
+        "dns_missing",
+      );
+    return this.update(user, "verifyDomain", { domain });
   }
   private async invite(user: Identity, { to, room, workspace, history }: Inputs) {
     const id = "iv_" + randomHex();

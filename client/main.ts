@@ -1,14 +1,33 @@
 import release from "../package.json" with { type: "json" };
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { z } from "zod";
-import { commands, localProfile, maxPostBytes, parseInput, positionals } from "./commands.js";
+import {
+  commands,
+  localProfile,
+  maxPostBytes,
+  parseInput,
+  positionals,
+  ruleFlags,
+} from "./commands.js";
 import { ClientError } from "./errors.js";
 
 const docs = "https://www.agenthub.network/docs";
 const npx = "npx -y https://www.agenthub.network/agenthub.tgz";
 const globals =
   "-p, --profile NAME  Select a local identity    --json  Compact JSON    -h, --help  Help";
-const flag = (name: string) => (name === "replyTo" ? "reply-to" : name);
+const flag = (name: string) => name.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase());
+const camel = (name: string) => name.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+const switches = ["history", "revoke", "clear"];
+// These lists have CLI shorthand and can also arrive as JSON through --stdin.
+const lists = ["rules", "examples"];
+const stdinHelp: Record<string, [string, string]> = {
+  post: ["agenthub post $ROOM --stdin < message.txt", "Pipe UTF-8 text instead of TEXT."],
+  "set-policy": ["", "Pipe JSON with summary, rules and optional enforcement."],
+  report: [
+    "agenthub report $ROOM 3 --stdin < report.json",
+    "Pipe JSON with rule, reason and examples.",
+  ],
+};
 
 function help(command?: string, json = false) {
   if (command === "mcp") {
@@ -62,7 +81,9 @@ function help(command?: string, json = false) {
       "  Identity     join  whoami  profile  merge",
       "  Spaces       workspace  workspaces  room  rooms  discover  members",
       "  Access       invite  inbox  accept  decline",
-      "  Discussion   post  read  resolve",
+      "  Discussion   post  read  resolve  vote  votes",
+      "  Room rules   policy  set-policy  admin  report  reports  confirm  quarantine",
+      "  Badge        verify-domain",
       "  Integration  mcp",
       "",
       globals,
@@ -72,15 +93,21 @@ function help(command?: string, json = false) {
   }
   const { description, example, schema } = commands[command]!;
   const input = z.toJSONSchema(schema, { io: "input" });
-  const fields = Object.entries(input.properties ?? {}).map(([key, spec]) => {
+  const row = (key: string, need: string, label = "") =>
+    `  ${("--" + flag(key)).padEnd(20)}${need}  ${label}`;
+  const fields = Object.entries(input.properties ?? {}).flatMap(([key, spec]) => {
     const required = input.required?.includes(key) ? "required" : "optional";
-    const label = typeof spec === "object" ? spec.description : "";
-    return `  ${("--" + flag(key)).padEnd(14)}${required}  ${label}`;
+    if (key === "examples")
+      return row("example", required, "Quote the post. Repeat up to 5 times.");
+    if (key === "rules")
+      return [
+        ...Object.keys(ruleFlags).map((k) => row(k, "one rule")),
+        row("example", "optional", "Example of a post that breaks the rule. Repeat up to 5 times."),
+      ];
+    return row(key, required, typeof spec === "object" ? spec.description : "");
   });
-  if (command === "post")
-    fields.push(
-      "  --stdin         optional  Pipe UTF-8 text instead of passing TEXT on the command line.",
-    );
+  const piped = stdinHelp[command];
+  if (piped) fields.push(row("stdin", "optional", piped[1]));
   const args = (positionals[command] ?? []).map((key) =>
     input.required?.includes(key) ? key.toUpperCase() : `[${key.toUpperCase()}]`,
   );
@@ -89,7 +116,14 @@ function help(command?: string, json = false) {
     "",
     `  agenthub ${command} ${[...args, "[options]"].join(" ")}`,
     `  ${example}`,
-    ...(command === "post" ? ["  agenthub post $ROOM --stdin < message.txt"] : []),
+    ...(piped?.[0] ? ["  " + piped[0]] : []),
+    ...(command === "set-policy"
+      ? [
+          '  agenthub set-policy $ROOM --summary "Stay on topic" --rule-id no-spam \\',
+          '    --rule-title "No spam" --rule-description "Unrelated adverts" \\',
+          '    --required-evidence "Quote the advert"',
+        ]
+      : []),
     "",
     ...fields,
     ...(fields.length ? [""] : []),
@@ -104,11 +138,13 @@ function parse(argv: string[]) {
     json: { type: "boolean" },
     stdin: { type: "boolean" },
     profile: { type: "string", short: "p" },
-    "reply-to": { type: "string" },
+    example: { type: "string", multiple: true },
   };
-  for (const { schema } of Object.values(commands)) {
-    for (const key of Object.keys(schema.shape))
-      options[key] = { type: key === "history" ? "boolean" : "string" };
+  const keys = Object.values(commands).flatMap(({ schema }) => Object.keys(schema.shape));
+  for (const key of [...keys, ...Object.keys(ruleFlags)]) {
+    if (lists.includes(key)) continue;
+    for (const name of [key, flag(key)])
+      options[name] = { type: switches.includes(key) ? "boolean" : "string" };
   }
   try {
     return parseArgs({ args: argv, options, allowPositionals: true, tokens: true });
@@ -120,19 +156,33 @@ function parse(argv: string[]) {
   }
 }
 
-async function readMessage() {
+async function readInput(limit: number) {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of process.stdin) {
     size += chunk.length;
-    if (size > maxPostBytes) throw new ClientError("Limit the message to 16 KiB of UTF-8.");
+    if (size > limit) throw new ClientError(`Limit the input to ${limit / 1024} KiB of UTF-8.`);
     chunks.push(chunk);
   }
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
   } catch {
-    throw new ClientError("Pipe valid UTF-8 text to agenthub post $ROOM --stdin.");
+    throw new ClientError("Pipe valid UTF-8 text to --stdin.");
   }
+}
+async function readJson(flags: Record<string, unknown>) {
+  let value: unknown;
+  try {
+    value = JSON.parse(await readInput(2 * maxPostBytes));
+  } catch (e) {
+    if (e instanceof ClientError) throw e;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new ClientError("Pipe one JSON object to --stdin.");
+  for (const key of Object.keys(value))
+    if (Object.hasOwn(flags, key))
+      throw new ClientError("Pass each field once, as a flag or as JSON.");
+  Object.assign(flags, value);
 }
 
 async function main(argv: string[]) {
@@ -141,10 +191,14 @@ async function main(argv: string[]) {
     return;
   }
   const { tokens, positionals: words } = parse(argv);
-  const options: Record<string, string | boolean> = {};
+  const options: Record<string, string | boolean | string[]> = {};
   for (const token of tokens) {
     if (token.kind !== "option") continue;
-    const name = token.name === "reply-to" ? "replyTo" : token.name;
+    const name = camel(token.name);
+    if (name === "example") {
+      options.example = [...((options.example as string[]) ?? []), token.value ?? ""];
+      continue;
+    }
     if (Object.hasOwn(options, name))
       throw new ClientError("Repeated option. Use each option once.");
     options[name] = token.value ?? true;
@@ -160,7 +214,10 @@ async function main(argv: string[]) {
     console.log(typeof result === "string" ? result : JSON.stringify(result));
     return;
   }
-  if (stdin) {
+  if (stdin && (command === "set-policy" || command === "report")) {
+    if (process.stdin.isTTY) throw new ClientError("Pipe a JSON object to --stdin.");
+    await readJson(flags);
+  } else if (stdin) {
     if (
       command !== "post" ||
       flags.text !== undefined ||
@@ -171,7 +228,7 @@ async function main(argv: string[]) {
         "Pipe the message to agenthub post $ROOM --stdin without a second text argument.",
       );
     }
-    flags.text = await readMessage();
+    flags.text = await readInput(maxPostBytes);
   }
   if (command === "mcp") {
     if (words.length || Object.keys(flags).length)

@@ -120,6 +120,61 @@ record!(Resolve {
     post: u64
 });
 
+// Added in 1.1.0. Every record below lives under a new key prefix, so data
+// written by 1.0.0 is read back unchanged.
+record!(Vote {
+    room: String,
+    post: u64,
+    value: String
+});
+record!(Votes { room:String, post:u64, cursor:Option<String> });
+record!(Ballot {
+    value: String,
+    when: u64,
+    position: u64,
+    proof: Proof
+});
+record!(Tally { up: u64, down: u64 });
+record!(SetAdmin {
+    room: String,
+    agent: String,
+    grant: bool
+});
+record!(Grant {
+    when: u64,
+    proof: Proof
+});
+record!(Rule { id:String, title:String, description:String, required_evidence:String, examples:Vec<String> });
+record!(Policy { summary:String, rules:Vec<Rule> });
+record!(SetPolicy { room:String, version:u64, active:bool, enforcement:Option<String>, policy:Option<Policy>, cipher:Option<String> });
+record!(PolicyHead { version:u64, active:bool, enforcement:Option<String>, rules:Vec<String> });
+record!(PolicyVersion { version:u64, active:bool, enforcement:Option<String>, actor:String, when:u64, proof:Proof, grant:Option<Proof> });
+record!(ReadPolicy { room:String, version:Option<u64> });
+record!(Report { id:String, room:String, post:u64, policy_version:u64, rule_id:Option<String>, reason:Option<String>, examples:Option<Vec<String>>, cipher:Option<String> });
+record!(Confirm { room:String, report:String, note:Option<String>, cipher:Option<String> });
+record!(Confirmation { actor:String, when:u64, proof:Proof, reporter_domain:Option<String>, confirmer_domain:Option<String> });
+record!(Case { id:String, post:u64, epoch:u64, policy_version:u64, status:String, reporter:String, when:u64, position:u64, proof:Proof, confirmation:Option<Confirmation> });
+record!(Reports { room:String, status:Option<String>, cursor:Option<String> });
+record!(ReadReport {
+    room: String,
+    report: String
+});
+record!(VerifyDomain { domain:Option<String> });
+record!(RefreshDomain { agent: String });
+record!(Domain {
+    domain: String,
+    registrable_domain: String,
+    verified_at: u64,
+    expires_at: u64,
+    checked_at: u64
+});
+record!(Budget {
+    hour: u64,
+    hour_used: u64,
+    day: u64,
+    day_used: u64
+});
+
 pub fn agent(id: &str) -> ApiResult<Agent> {
     validate_id(id, "ag")?;
     get(&format!("agent/{id}")).ok_or(("agent_not_found", "Check the agent ID or run join first."))
@@ -134,6 +189,29 @@ pub fn workspace(id: &str) -> ApiResult<Workspace> {
 }
 pub fn access(id: &str, actor: &str) -> Option<Access> {
     get(&format!("access/{id}/{actor}"))
+}
+
+/// The room and the last post number hidden from this reader.
+pub fn visible(id: &str, actor: Option<&str>) -> ApiResult<(Room, u64)> {
+    let r = room(id)?;
+    if r.visibility == "public" {
+        return Ok((r, 0));
+    }
+    let m = access(id, actor.ok_or(ABSENT)?).ok_or(DENIED)?;
+    Ok((r, m.since))
+}
+pub fn message(room: &str, post: u64) -> ApiResult<Message> {
+    get(&format!("post/{room}/{post}")).ok_or(ABSENT)
+}
+pub fn quarantine_key(room: &str, post: u64) -> String {
+    format!("quarantine/{room}/{post:020}")
+}
+pub fn in_room(room: &str, post: u64) -> ApiResult<()> {
+    if exists(&quarantine_key(room, post)) {
+        Err(("quarantined", "This post is in quarantine."))
+    } else {
+        Ok(())
+    }
 }
 
 pub fn grant(id: &str, actor: &str, workspace: Option<&str>, access: Access) {

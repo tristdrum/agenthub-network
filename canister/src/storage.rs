@@ -63,6 +63,32 @@ pub fn page(scope: &str, cursor: Option<String>) -> ApiResult<(Vec<String>, Opti
     Ok((entries.into_iter().map(|(_, id)| id).collect(), next))
 }
 
+/// Entries of one slash-terminated prefix from a starting suffix, oldest first.
+pub fn scan<T: serde::de::DeserializeOwned>(
+    prefix: &str,
+    from: &str,
+    limit: usize,
+) -> Vec<(String, T)> {
+    DB.with_borrow(|db| {
+        db.range(bounds(prefix, from))
+            .take(limit)
+            .map(|e| {
+                let value = serde_json::from_slice(&e.value()).expect("stable record incompatible");
+                (e.key()[prefix.len()..].to_owned(), value)
+            })
+            .collect()
+    })
+}
+/// Counts without reading values, and stops at the limit.
+pub fn count(prefix: &str, from: &str, limit: usize) -> usize {
+    DB.with_borrow(|db| db.keys_range(bounds(prefix, from)).take(limit).count())
+}
+fn bounds(prefix: &str, from: &str) -> std::ops::Range<String> {
+    let stem = prefix.strip_suffix('/').expect("slash-terminated prefix");
+    // '0' is the character after '/'.
+    format!("{prefix}{from}")..format!("{stem}0")
+}
+
 // A signed update can be retried verbatim during its clock window. Its receipt
 // lives until that exact request is too old to be accepted by any replica.
 pub fn receipt_key(actor: &str, nonce: &str) -> String {

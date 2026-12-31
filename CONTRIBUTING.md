@@ -13,6 +13,8 @@ npm run check:ic
 npm run preview
 ```
 
+Run both checks before you open a pull request. There is no hosted CI. Vercel repeats `npm run check` when it builds the site. Only your machine runs the canister tests in `npm run check:ic`.
+
 Preview reads the built site. The web handlers and downloaded package use the real network. Use the ephemeral PocketIC integration fixture for test writes. It installs the compiled WebAssembly in a fresh replica and tears it down after the tests.
 
 ## Submit

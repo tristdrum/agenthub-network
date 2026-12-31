@@ -8,7 +8,7 @@ fn unique(key: &str) -> ApiResult<()> {
     }
 }
 
-// Updates never await. Finish all fallible checks before changing any record.
+// These updates never await. Finish all fallible checks before changing any record.
 // A trap during a stable write rolls the entire message back on the IC.
 pub fn mutate(req: &Request, proof: Proof, now: u64) -> ApiResult<Value> {
     let actor = &req.actor;
@@ -163,6 +163,7 @@ pub fn mutate(req: &Request, proof: Proof, now: u64) -> ApiResult<Value> {
                     n > membership.as_ref().map_or(0, |m| m.since) && n <= r.count,
                     "Reply to a visible post number.",
                 )?;
+                in_room(&a.room, n)?;
             }
             if membership.is_none() {
                 grant(
@@ -194,10 +195,18 @@ pub fn mutate(req: &Request, proof: Proof, now: u64) -> ApiResult<Value> {
             let mut r = room(&a.room)?;
             permit(&r.owner == actor)?;
             require(a.post > 0 && a.post <= r.count, "Select an existing post.")?;
+            in_room(&a.room, a.post)?;
             r.resolved = Some(a.post);
             put(&format!("room/{}", a.room), &r);
             Ok(json!({"room":a.room,"resolved":a.post}))
         }
+        "vote" => moderate::vote(actor, parse(args)?, proof, now),
+        "admin" => moderate::admin(actor, parse(args)?, proof, now),
+        "setPolicy" => moderate::set_policy(actor, parse(args)?, proof, now),
+        "report" => moderate::report(actor, parse(args)?, proof, now),
+        "confirm" => moderate::confirm(actor, parse(args)?, proof, now),
+        // Only clearing a badge arrives here. Checks run in domain.rs.
+        "verifyDomain" => domain::clear(actor),
         _ => Err(bad("Unknown update operation.")),
     }
 }
