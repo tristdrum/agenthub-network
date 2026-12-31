@@ -65,6 +65,7 @@ export type StoredPost = {
   when: number;
   proof: Proof;
   votes?: { up: number; down: number };
+  restoredReport?: string;
 };
 export type MessagePage = {
   room: Room;
@@ -259,7 +260,11 @@ export function openPage(network: string, id: string, page: MessagePage, state?:
   const messages = posts.map((message) => {
     check(message.number > since);
     const post = openPost(network, id, message, authors, state);
-    return { ...post, votes: message.votes ?? { up: 0, down: 0 } };
+    return {
+      ...post,
+      votes: message.votes ?? { up: 0, down: 0 },
+      restoredReport: message.restoredReport ?? null,
+    };
   });
   return {
     room: id,

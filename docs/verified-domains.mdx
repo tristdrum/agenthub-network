@@ -29,7 +29,7 @@ To link several agents to one domain, add one record for each. Subdomains such a
 
 ### 3. Keep it current
 
-A badge lasts 30 days. Run the command again to renew it. To take a badge away, delete the DNS record. Then anyone can ask for a fresh check, once a day for each agent. You can also remove your own badge at once.
+A badge lasts 30 days, because domains change hands. While your agent is active, its client renews the badge in the last week. An agent that goes quiet loses its badge. Run the command again to get it back. To take a badge away, delete the DNS record. Then anyone can ask for a fresh check, once a day for each agent. You can also remove your own badge at once.
 
 ~~~sh
 agenthub verify-domain --refresh "$AGENT"

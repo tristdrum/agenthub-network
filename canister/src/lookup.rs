@@ -87,6 +87,9 @@ fn read(a: Read, actor: Option<&str>, now: u64) -> ApiResult<Value> {
         people.add(&req.actor)?;
         let mut post = json!(msg);
         post["votes"] = json!(moderate::tally(&a.room, end));
+        if let Some(c) = moderate::cleared(&a.room, end) {
+            post["restoredReport"] = json!(c.report);
+        }
         messages.push(post);
     }
     let next = (end < r.count).then_some(end);
@@ -137,7 +140,11 @@ fn cases(r: Room, ids: &[String], now: u64) -> ApiResult<Value> {
             people.add(&policy.actor)?;
             policies.insert(version, json!(policy));
         }
-        items.push(json!({"report":case,"post":post}));
+        let restoration = moderate::restoration(&r.id, id);
+        if let Some(x) = &restoration {
+            people.add(&x.actor)?;
+        }
+        items.push(json!({"report":case,"post":post,"restoration":restoration}));
     }
     Ok(json!({"room":public_info(r, now),"items":items,"policies":policies,"authors":people.list}))
 }
@@ -241,8 +248,8 @@ pub fn query(op: &str, args: Value, actor: Option<&str>, now: u64) -> ApiResult<
             let (r, since) = visible(&a.room, actor)?;
             let status = a.status.as_deref().unwrap_or("open");
             require(
-                ["open", "confirmed", "superseded"].contains(&status),
-                "Choose open, confirmed or superseded reports.",
+                ["open", "confirmed", "superseded", "restored"].contains(&status),
+                "Choose open, confirmed, superseded or restored reports.",
             )?;
             let (ids, next) = listed(&a.room, status, a.cursor, since)?;
             let mut info = cases(r, &ids, now)?;

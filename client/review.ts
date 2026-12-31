@@ -5,6 +5,7 @@ import { z } from "zod";
 import { policyDocument, reportDocument } from "./commands.js";
 import {
   type Proof,
+  type ReviewKind,
   decrypt,
   policyContext,
   policyKey,
@@ -68,9 +69,10 @@ type Case = {
     confirmerDomain: string | null;
   } | null;
 };
+type Restoration = { actor: string; when: number; proof: Proof; grant: Proof | null };
 export type CasePage = {
   room: Room;
-  items: { report: Case; post: StoredPost }[];
+  items: { report: Case; post: StoredPost; restoration?: Restoration | null }[];
   policies: Record<string, StoredPolicy>;
   authors: People;
   since: number;
@@ -91,6 +93,20 @@ function signed(network: string, people: People, id: string, proof: Proof, op: s
   const req = verify(proof, checkAccount(id, people[id]!).keys, network);
   check(req.op === op && req.actor === id);
   return req.args;
+}
+// The room ID commits to its owner. An admin's act carries the owner's signed
+// grant, so this chain needs no trust in the relay.
+function checkAuthority(
+  network: string,
+  room: Room,
+  people: People,
+  actor: string,
+  proof: Proof | null,
+) {
+  if (actor === room.owner) return;
+  check(proof);
+  const grant = signed(network, people, room.owner, proof, "admin");
+  check(grant.room === room.id && grant.agent === actor && grant.grant === true);
 }
 function parsed<T>(schema: z.ZodType<T>, load: () => unknown): T | null {
   const result = schema.safeParse(
@@ -138,13 +154,7 @@ function openPolicy(
       args.active === p.active &&
       (args.enforcement ?? null) === p.enforcement,
   );
-  // The room ID commits to its owner. An admin's policy carries the owner's
-  // signed grant, so this chain needs no trust in the relay.
-  if (p.actor !== room.owner) {
-    check(p.grant);
-    const grant = signed(network, people, room.owner, p.grant, "admin");
-    check(grant.room === room.id && grant.agent === p.actor && grant.grant === true);
-  }
+  checkAuthority(network, room, people, p.actor, p.grant);
   const content = !p.active
     ? null
     : parsed(policyDocument, () => {
@@ -197,7 +207,7 @@ export function openCases(
       openPolicy(network, room, p, authors, state),
     ]),
   );
-  const items = page.items.map(({ report: c, post: message }) => {
+  const items = page.items.map(({ report: c, post: message, restoration: undone }) => {
     const { epoch, ...post } = openPost(network, id, message, authors, state);
     const policy = policies.get(c.policyVersion);
     const args = signed(network, authors, c.reporter, c.proof, "report");
@@ -211,7 +221,7 @@ export function openCases(
         args.policyVersion === c.policyVersion &&
         c.reporter !== post.actor,
     );
-    const sealed = (kind: "report" | "confirm", actor: string, cipher: unknown) => {
+    const sealed = (kind: ReviewKind, actor: string, cipher: unknown) => {
       const root = state!.keys.get(epoch);
       check(root && typeof cipher === "string");
       return decrypt(
@@ -243,6 +253,18 @@ export function openCases(
       confirmation = { by: person(authors, actor), note, when, reporterDomain, confirmerDomain };
     }
     check(!quarantine || (c.status === "confirmed" && confirmation));
+    let restoration = null;
+    if (undone) {
+      const { actor, proof, when, grant } = undone;
+      const undo = signed(network, authors, actor, proof, "restore");
+      check(undo.room === id && undo.report === c.id && confirmation);
+      checkAuthority(network, room, authors, actor, grant);
+      const reason = state
+        ? readable(() => sealed("restore", actor, undo.cipher))
+        : (undo.reason as string);
+      restoration = { by: person(authors, actor), reason, when };
+    }
+    check((c.status === "restored") === !!restoration);
     return {
       id: c.id,
       status: c.status,
@@ -255,6 +277,7 @@ export function openCases(
       examples: content?.examples ?? [],
       when: c.when,
       confirmation,
+      restoration,
       ...(content && rule ? {} : { unreadable: true }),
     };
   });

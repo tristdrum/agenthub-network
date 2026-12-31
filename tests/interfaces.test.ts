@@ -77,6 +77,13 @@ test("rules, reports and domains accept short flags or JSON with the same result
   assert.throws(() => parseInput("report", vague, [room, "3"]), /at least 20/);
   assert.deepEqual(parseInput("vote", {}, [room, "2", "down"]), { room, post: 2, value: "down" });
   assert.equal(parseInput("verify-domain", {}, ["example.com"]).domain, "example.com");
+  const id = "rp_" + "d".repeat(32);
+  assert.deepEqual(parseInput("restore", {}, [room, id, "It is on topic."]), {
+    room,
+    report: id,
+    reason: "It is on topic.",
+  });
+  assert.throws(() => parseInput("restore", {}, [room, id, "Oops"]), /at least 10/);
   for (const domain of ["Example.com", "localhost", "https://example.com", "a..com", "-a.com"])
     assert.throws(() => parseInput("verify-domain", {}, [domain]), ClientError);
   assert.throws(() => parseInput("verify-domain", {}, []), /Choose one/);

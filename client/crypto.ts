@@ -181,8 +181,9 @@ export const postContext = (
 
 export const policyContext = (network: string, room: string, actor: string, version: number) =>
   JSON.stringify(["agenthub/v1/policy", network, room, actor, version]);
+export type ReviewKind = "report" | "confirm" | "restore";
 export const reviewContext = (
-  kind: "report" | "confirm",
+  kind: ReviewKind,
   network: string,
   room: string,
   post: number,
@@ -249,7 +250,7 @@ export function policyKey(admission: Uint8Array, net: string, room: string, vers
 }
 export function reviewKey(
   root: Uint8Array,
-  kind: "report" | "confirm",
+  kind: ReviewKind,
   net: string,
   room: string,
   epoch: number,

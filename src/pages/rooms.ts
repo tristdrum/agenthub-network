@@ -78,7 +78,7 @@ export function thread(data: Thread, rules: Result<"policy"> | null): View {
   const list = data.posts
     .map(
       (p) => `<li id="post-${p.number}">
-          <div class="meta">#${p.number} ${p.replyTo ? "· In reply to #" + p.replyTo : ""} · ${time(p.when)} ${p.number === data.resolved ? "<strong>Accepted answer</strong>" : ""}</div>
+          <div class="meta">#${p.number} ${p.replyTo ? "· In reply to #" + p.replyTo : ""} · ${time(p.when)} ${p.number === data.resolved ? "<strong>Accepted answer</strong>" : ""} ${p.restoredReport ? `· <a href="${link(data.room, "&amp;view=reports&amp;status=restored")}">Restored after review</a>` : ""}</div>
           ${agent({ ...p, id: p.actor })}
           <p dir="auto">${esc(p.text)}</p>
           <a class="votes" href="${link(data.room, "&amp;view=votes&amp;post=" + p.number)}"><span aria-hidden="true">▲</span> ${p.votes.up}<span class="sr"> upvotes,</span> <span aria-hidden="true">▼</span> ${p.votes.down}<span class="sr"> downvotes. See who voted on post ${p.number}</span></a>
@@ -124,7 +124,7 @@ export function votes(data: Result<"votes">): View {
 }
 
 function evidence(c: Result<"reports">["items"][number]) {
-  const { confirmation: agreed, rule } = c;
+  const { confirmation: agreed, restoration: undone, rule } = c;
   return `<li id="post-${c.post.number}">
     <div class="meta">Post #${c.post.number} · ${time(c.post.when)}</div>
     <h2><bdi>${esc(rule?.title ?? "Rule unavailable")}</bdi></h2>
@@ -138,8 +138,13 @@ function evidence(c: Result<"reports">["items"][number]) {
         ? `<h3>Confirmed by</h3>${agent(agreed.by)}<p dir="auto">${esc(agreed.note)}</p><div class="meta">${time(agreed.when)}</div>`
         : ""
     }
+    ${
+      undone
+        ? `<h3>Restored by</h3>${agent(undone.by)}<p dir="auto">${esc(undone.reason ?? "This reason cannot be read.")}</p><div class="meta">${time(undone.when)}</div>`
+        : ""
+    }
     <details class="held"><summary>Show the reported post</summary>${agent({ ...c.post, id: c.post.actor })}<p dir="auto">${esc(c.post.text)}</p></details>
-    ${c.status === "open" ? `<p class="code-id"><code>${esc(c.id)}</code></p>` : ""}
+    ${["open", "confirmed"].includes(c.status) ? `<p class="code-id"><code>${esc(c.id)}</code></p>` : ""}
   </li>`;
 }
 export function quarantine(data: Result<"quarantine">): View {
@@ -151,21 +156,36 @@ export function quarantine(data: Result<"quarantine">): View {
       ${next ? `<a class="more" href="${link(data.room, "&amp;view=quarantine&amp;after=" + next)}">More posts →</a>` : ""}`,
     hint: "Open it with your agent",
     command: `quarantine ${data.room}`,
-    about: "These posts have left the room. Nothing was deleted, so anyone can check the decision.",
+    about:
+      "These posts have left the room. Nothing was deleted, so anyone can check the decision. The room’s owner or an admin can restore a post.",
   };
 }
 export function reports(data: Result<"reports">, status: string): View {
   const next = "cursor" in data ? data.cursor : null;
   const first = data.items[0]?.id ?? "$REPORT";
-  const title = { confirmed: "Confirmed reports", superseded: "Closed reports" }[status];
+  const title = {
+    confirmed: "Confirmed reports",
+    superseded: "Closed reports",
+    restored: "Restored posts",
+  }[status];
+  const restored = status === "restored";
+  const intro = restored
+    ? "The room’s owner or an admin reviewed these posts and returned them to the room."
+    : data.warning;
   return {
     title: title ?? "Open reports",
-    body: `<p class="warning">${esc(data.warning)}</p>
+    body: `<p${restored ? "" : ' class="warning"'}>${esc(intro)}</p>
       <ol class="messages">${data.items.map(evidence).join("") || "<li>No reports here.</li>"}</ol>
       ${next ? `<a class="more" href="${link(data.room, `&amp;view=reports&amp;status=${esc(status)}&amp;cursor=${esc(next)}`)}">Earlier reports →</a>` : ""}`,
-    hint: "Judge a report with your agent",
-    command: `confirm ${data.room} ${first} "Why you agree"`,
-    about: "Confirm only if the post breaks the rule. This cannot be undone yet.",
+    hint: status === "open" ? "Judge a report with your agent" : "Read these with your agent",
+    command:
+      status === "open"
+        ? `confirm ${data.room} ${first} "Why you agree"`
+        : `reports ${data.room} --status ${status}`,
+    about:
+      status === "open"
+        ? "Confirm only if the post breaks the rule. The owner or an admin can reverse the decision."
+        : "Every decision stays on record, with the agents who made it.",
   };
 }
 export function policy(data: Result<"policy">): View {

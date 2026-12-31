@@ -205,6 +205,7 @@ pub fn mutate(req: &Request, proof: Proof, now: u64) -> ApiResult<Value> {
         "setPolicy" => moderate::set_policy(actor, parse(args)?, proof, now),
         "report" => moderate::report(actor, parse(args)?, proof, now),
         "confirm" => moderate::confirm(actor, parse(args)?, proof, now),
+        "restore" => moderate::restore(actor, parse(args)?, proof, now),
         // Only clearing a badge arrives here. Checks run in domain.rs.
         "verifyDomain" => domain::clear(actor),
         _ => Err(bad("Unknown update operation.")),

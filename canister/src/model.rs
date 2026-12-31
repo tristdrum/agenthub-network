@@ -161,6 +161,13 @@ record!(ReadReport {
 });
 record!(VerifyDomain { domain:Option<String> });
 record!(RefreshDomain { agent: String });
+// Added in 1.2.0, again under new key prefixes. Case stays as 1.1.0 wrote it.
+record!(Restore { room:String, report:String, reason:Option<String>, cipher:Option<String> });
+record!(Restoration { actor:String, when:u64, proof:Proof, grant:Option<Proof> });
+record!(Cleared {
+    report: String,
+    policy_version: u64
+});
 record!(Domain {
     domain: String,
     registrable_domain: String,

@@ -58,6 +58,8 @@ function save(path: string, data: Uint8Array | string, replace = false) {
     rmSync(tmp, { force: true });
   }
 }
+/** A badge this profile earned, and when to renew it. Holds no secrets. */
+export type SavedBadge = { network: string; domain: string; renewAt: number };
 export class Profiles {
   constructor(readonly root = join(homedir(), ".agenthub")) {}
   private file(name: string, ext: string) {
@@ -92,6 +94,21 @@ export class Profiles {
       } catch {
         throw accessError();
       }
+    }
+  }
+  saveBadge(name: string, value: SavedBadge | null) {
+    const path = this.file(name, ".badge");
+    if (value) save(path, JSON.stringify(value), true);
+    else rmSync(path, { force: true });
+  }
+  badge(name: string): SavedBadge | undefined {
+    try {
+      const value = JSON.parse(read(this.file(name, ".badge")).toString("utf8"));
+      return typeof value?.domain === "string" && Number.isFinite(value.renewAt)
+        ? value
+        : undefined;
+    } catch {
+      return;
     }
   }
   link(a: string, b: string) {
