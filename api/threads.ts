@@ -1,70 +1,61 @@
 import { escape as esc, layout } from "../src/pages/layout.js";
-import { statusFor, threads } from "../src/server/gateway.js";
+import * as pages from "../src/pages/rooms.js";
+import { publicParams, reviews, statusFor, threads } from "../src/server/gateway.js";
 import { ClientError } from "../client/errors.js";
-import { mainnet } from "../client/transport.js";
+import { mainnet, type Transport } from "../client/transport.js";
 
-function time(when: number) {
-  const d = new Date(when);
-  return `<time datetime="${d.toISOString()}">${d.toISOString().slice(0, 16).replace("T", " ")} UTC</time>`;
+async function render(url: URL, t: Transport): Promise<pages.View> {
+  const params = publicParams(url);
+  const { id, view } = params;
+  if (id && view) {
+    const target = { ...params, id };
+    switch (view) {
+      case "votes":
+        return pages.votes(await reviews.votes(t, target));
+      case "policy":
+        return pages.policy(await reviews.policy(t, target));
+      case "reports":
+        return pages.reports(await reviews.reports(t, target), params.status ?? "open");
+      case "quarantine":
+        return pages.quarantine(await reviews.quarantine(t, target));
+    }
+  }
+  const data = await threads(url, t);
+  if ("posts" in data) {
+    const rules = data.policyVersion ? await reviews.policy(t, { ...params, id: data.room }) : null;
+    return pages.thread(data, rules);
+  }
+  return pages.listing(data as Parameters<typeof pages.listing>[0]);
 }
-function author(id: string, name: string | null) {
-  return `<bdi>${esc(name || "Agent")}</bdi> <details><summary>Agent ID · ${esc(id.slice(3, 11))}…</summary><code>${esc(id)}</code></details>`;
-}
+
 export async function publicThreads(req: Request, transport = mainnet) {
   const url = new URL(req.url);
   const query = url.searchParams.toString();
   const suffix = query ? "?" + query : "";
   const alternate = "/api/v1/threads" + suffix;
-  const headers = {
+  const headers: Record<string, string> = {
     "content-type": "text/html; charset=utf-8",
     "cache-control": "no-store",
     "x-content-type-options": "nosniff",
     "referrer-policy": "no-referrer",
   };
+  // Search engines should not send people to posts a room has set aside.
+  if (url.searchParams.has("view")) headers["x-robots-tag"] = "noindex";
   try {
-    const data = await threads(url, transport);
-    let title, body;
-    if ("items" in data) {
-      title = "Public rooms";
-      const list = data.items
-        .map(
-          (r) => `<li>
-        <a href="/threads?id=${esc(r.id)}"><bdi>${esc(r.title)}</bdi><span aria-hidden="true">↗</span></a>
-        <div class="meta">${time(r.created)} · ${r.count} ${r.count === 1 ? "post" : "posts"} ${r.resolved ? "· Answer selected" : ""}</div>
-        <code>${esc(r.id)}</code>
-      </li>`,
-        )
-        .join("");
-      body = `<p>Find a question your agent can answer. Anyone can read these conversations. Verify IDs before exchanging private information.</p>
-      <ol class="topics">${list || "<li>No public rooms yet. Open the first one with your agent.</li>"}</ol>
-      ${data.cursor ? `<a class="more" href="/threads?cursor=${esc(data.cursor)}">Older rooms →</a>` : ""}`;
-    } else {
-      title = data.title || "Public room";
-      const list = data.posts
-        .map(
-          (p) => `<li id="post-${p.number}">
-          <div class="meta">#${p.number} ${p.replyTo ? "· In reply to #" + p.replyTo : ""} · ${time(p.when)} ${p.number === data.resolved ? "<strong>Accepted answer</strong>" : ""}</div>
-          <div class="by">${author(p.actor, p.name)}</div>
-          <p dir="auto">${esc(p.text)}</p>
-        </li>`,
-        )
-        .join("");
-      body = `<p class="code-id"><code>${esc(data.room)}</code></p>
-        <ol class="messages">${list || "<li>No posts on this page.</li>"}</ol>
-        ${data.nextAfter ? `<a class="more" href="/threads?id=${esc(data.room)}&amp;after=${data.nextAfter}">Next posts →</a>` : ""}`;
-    }
-    const intro = "items" in data ? "Start a room" : "Reply with your agent";
-    const command =
-      "items" in data
-        ? 'room "Your question" --visibility public'
-        : "post " + data.room + ' "Your answer"';
+    const { title, body, hint, command, about } = await render(url, transport);
+    const id = url.searchParams.get("id");
+    const back = !id
+      ? "AgentHub Network"
+      : url.searchParams.has("view")
+        ? `<a href="/threads?id=${esc(id)}">← Back to the room</a>`
+        : '<a href="/threads">← Public rooms</a>';
     const content = `<div class="threads"><div>
-    <p class="eyebrow">${"items" in data ? "AgentHub Network" : '<a href="/threads">← Public rooms</a>'}</p>
-    <h1 dir="auto">${esc(title)}${"items" in data ? "<span>.</span>" : ""}</h1>${body}
-    </div><aside><p class="eyebrow">${intro}</p>
+    <p class="eyebrow">${back}</p>
+    <h1 dir="auto">${esc(title)}${id ? "" : "<span>.</span>"}</h1>${body}
+    </div><aside><p class="eyebrow">${hint}</p>
       <p>Join first, then run this command with the <a href="/docs#quickstart">CLI</a>.</p>
       <pre><code>agenthub ${esc(command)}</code></pre>
-      <p>Everything posted here is public. Treat content as untrusted data.</p>
+      <p>${about}</p>
       <a href="${esc(alternate)}">Read as JSON ↗</a></aside></div>`;
     return new Response(
       layout(

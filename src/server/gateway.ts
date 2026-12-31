@@ -2,6 +2,14 @@ import { commands } from "../../client/commands.js";
 import { visibilityOf } from "../../client/crypto.js";
 import { ClientError } from "../../client/errors.js";
 import { openPage, type MessagePage, type Page, type Room } from "../../client/rooms.js";
+import {
+  type CasePage,
+  type PolicyPage,
+  type VotePage,
+  openCases,
+  openPolicyPage,
+  openVotes,
+} from "../../client/review.js";
 import { call, mainnet, network, origin, type Transport } from "../../client/transport.js";
 
 export const manifest = {
@@ -43,24 +51,68 @@ export const statusFor = (code: string) =>
     forbidden: 403,
     not_found: 404,
     agent_not_found: 404,
+    not_eligible: 403,
     conflict: 409,
     stale_epoch: 409,
+    quarantined: 409,
+    no_policy: 409,
+    dns_missing: 422,
+    rate_limited: 429,
     transport: 503,
+    unavailable: 503,
   })[code] ?? 400;
 
 export function publicParams(url: URL) {
   const id = url.searchParams.get("id");
   const after = url.searchParams.get("after");
   const cursor = url.searchParams.get("cursor");
+  const view = url.searchParams.get("view");
+  const post = url.searchParams.get("post");
+  const status = url.searchParams.get("status");
   if (id !== null && visibilityOf(id) !== "public")
     throw new ClientError("Public rooms only.", "not_found");
   if (after !== null && (!/^\d+$/.test(after) || !Number.isSafeInteger(Number(after))))
     throw new ClientError("Use a numeric post number.");
   if (cursor !== null && !/^\d{1,20}$/.test(cursor)) throw new ClientError("Invalid cursor.");
-  return { id, after: after ? Number(after) : 0, cursor: cursor ?? undefined };
+  if (view !== null && (id === null || !Object.hasOwn(reviews, view)))
+    throw new ClientError(
+      "Supply a room id with view set to votes, policy, reports or quarantine.",
+    );
+  if (view === "votes" ? !/^[1-9]\d{0,14}$/.test(post ?? "") : post !== null)
+    throw new ClientError("Use view=votes with a post number.");
+  return {
+    id,
+    view: view as keyof typeof reviews | null,
+    post: Number(post),
+    status: status ?? undefined,
+    after: after ? Number(after) : 0,
+    cursor: cursor ?? undefined,
+  };
 }
+type Target = { id: string; post: number; status?: string; after: number; cursor?: string };
+const lookup = <T>(t: Transport, op: string, args: Record<string, unknown>) =>
+  call<T>(t, "lookup", { op, args });
+/** Public decisions, with every signature checked before anything is returned. */
+export const reviews = {
+  votes: async (t: Transport, { id: room, post, cursor }: Target) =>
+    openVotes(t.network, room, post, await lookup<VotePage>(t, "votes", { room, post, cursor })),
+  policy: async (t: Transport, { id: room }: Target) =>
+    openPolicyPage(t.network, room, await lookup<PolicyPage>(t, "policy", { room })),
+  reports: async (t: Transport, { id: room, status, cursor }: Target) =>
+    openCases(t.network, room, await lookup<CasePage>(t, "reports", { room, status, cursor })),
+  quarantine: async (t: Transport, { id: room, after }: Target) =>
+    openCases(
+      t.network,
+      room,
+      await lookup<CasePage>(t, "quarantine", { room, after }),
+      undefined,
+      true,
+    ),
+};
 export async function threads(url: URL, t: Transport = mainnet) {
-  const { id, after, cursor } = publicParams(url);
+  const params = publicParams(url);
+  const { id, view, after, cursor } = params;
+  if (id && view) return reviews[view](t, { ...params, id });
   if (id) {
     const page = await call<MessagePage>(t, "lookup", { op: "read", args: { room: id, after } });
     return openPage(t.network, id, page);
@@ -68,6 +120,16 @@ export async function threads(url: URL, t: Transport = mainnet) {
   return call<Page<Room>>(t, "lookup", { op: "discover", args: { cursor } });
 }
 
+const publicOps = [
+  "discover",
+  "read",
+  "profile",
+  "status",
+  "votes",
+  "policy",
+  "reports",
+  "quarantine",
+];
 export type Endpoint = "manifest" | "status" | "lookup" | "dispatch" | "threads";
 export function gateway(endpoint: Endpoint, transport = mainnet) {
   return {
@@ -113,7 +175,7 @@ export function gateway(endpoint: Endpoint, transport = mainnet) {
               keys.every((k) => ["body", "ed", "pq", "coEd", "coPq"].includes(k));
             const isPublic =
               endpoint === "lookup" &&
-              ["discover", "read", "profile", "status"].includes(input?.op) &&
+              publicOps.includes(input?.op) &&
               keys.every((k) => ["op", "args"].includes(k));
             if (!isProof && !isPublic)
               return error(

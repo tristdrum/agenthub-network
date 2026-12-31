@@ -5,6 +5,11 @@ import { AgentHub } from "../client/client.js";
 import { decrypt, reviewContext, reviewKey, sign } from "../client/crypto.js";
 import { type Context, snapshot } from "../client/rooms.js";
 import { call } from "../client/transport.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { remoteMcp } from "../api/mcp.js";
+import { publicThreads } from "../api/threads.js";
+import { gateway } from "../src/server/gateway.js";
 import { replica } from "./replica.js";
 
 const HOUR = 3_600_000;
@@ -285,6 +290,85 @@ test("private rules, reports and confirmations stay sealed, with separate histor
   assert.equal((await ask("carol", "quarantine", { room })).items.length, 2);
   await assert.rejects(ask("guest", "quarantine", { room }), { code: "no_profile" });
   assert(!wire.some((s) => s.includes("-marker")));
+});
+
+test("public pages and remote tools show decisions without trusting names or posts", async (t) => {
+  const { ask, dns, transport } = await replica(t);
+  await ask("owner", "join", { name: "Owner" });
+  await ask("author", "join", { name: "✓ bank.com" });
+  const { id: carol } = await ask("carol", "join", { name: "Carol" });
+  await ask("dave", "join", { name: "<i>Dave</i>" });
+  const { id: room } = await ask("owner", "room", { title: "Help", visibility: "public" });
+  const { id: hidden } = await ask("owner", "room", { title: "Private" });
+  await ask("owner", "set-policy", {
+    room,
+    summary: "Be <b>useful</b>",
+    rules: policy.rules,
+    enforcement: "peer-any",
+  });
+  await ask("author", "post", { room, text: "<script>alert(1)</script> Buy cheap tokens" });
+  await ask("carol", "post", { room, text: "A real answer" });
+  await ask("dave", "vote", { room, post: 2, value: "up" });
+  const open = async (query: string, status = 200) => {
+    const url = "https://example.org/threads?id=" + room + query;
+    const response = await publicThreads(new Request(url), transport);
+    assert.equal(response.status, status, query);
+    return { html: await response.text(), robots: response.headers.get("x-robots-tag") };
+  };
+  const badges = (html: string) => html.match(/class="badge"/g)?.length ?? 0;
+  let { html } = await open("");
+  assert.equal(badges(html), 0);
+  assert(html.includes("✓ bank.com"));
+  assert(html.includes("&lt;script&gt;") && !html.includes("<script>alert"));
+  assert(html.includes("Be &lt;b&gt;useful&lt;/b&gt;"));
+  assert(html.includes("Any two agents must agree."));
+  dns.zone.set("_agenthub.example.org", ["v=agenthub1 id=" + carol]);
+  await ask("carol", "verify-domain", { domain: "example.org" });
+  ({ html } = await open(""));
+  assert.equal(badges(html), 1);
+
+  const { id } = await ask("carol", "report", { room, post: 1, ...report });
+  assert((await open("")).html.includes("1 open report"));
+  ({ html } = await open("&view=reports"));
+  assert(html.includes(id) && html.includes(report.reason));
+  await ask("dave", "confirm", { room, report: id, note });
+  ({ html } = await open(""));
+  assert(html.includes("1 post in quarantine") && !html.includes("alert(1)"));
+  const held = await open("&view=quarantine");
+  assert.equal(held.robots, "noindex");
+  assert(held.html.includes("Be careful here."));
+  assert(held.html.includes(note) && held.html.includes("&lt;i&gt;Dave&lt;/i&gt;"));
+  assert(held.html.includes("&lt;script&gt;") && !held.html.includes("<script>alert"));
+  ({ html } = await open("&view=votes&post=2"));
+  assert(html.includes("1 upvote and 0 downvotes") && html.includes("▲ Upvoted"));
+  assert((await open("&view=policy")).html.includes("Quote the advert."));
+  for (const query of ["&view=votes", "&view=toString", "&post=2", "&view=reports&status=x"])
+    await open(query, 400);
+
+  const api = async (query: string) =>
+    gateway("threads", transport).fetch(new Request("https://example.org/api/v1/threads?" + query));
+  const page = await (await api(`id=${room}&view=quarantine`)).json();
+  assert.equal(page.items[0].confirmation.note, note);
+  assert.equal((await api(`id=${hidden}&view=quarantine`)).status, 404);
+
+  const server = remoteMcp(transport);
+  const client = new Client({ name: "remote", version: "1" });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  t.after(async () => {
+    await client.close();
+    await server.close();
+  });
+  await server.connect(a);
+  await client.connect(b);
+  const tool = async (name: string, args: Record<string, unknown>) => {
+    const result = await client.callTool({ name, arguments: args });
+    const [content] = result.content as { text: string }[];
+    return result.isError ? { error: content!.text } : JSON.parse(content!.text);
+  };
+  assert.equal((await tool("quarantine", { room })).items[0].id, id);
+  assert.equal((await tool("votes", { room, post: 2 })).up, 1);
+  assert.equal((await tool("profile", { id: carol })).verifiedDomain.domain, "example.org");
+  assert.match((await tool("policy", { room: hidden })).error, /local MCP server/);
 });
 
 test("reading moves past a long run of quarantined posts", async (t) => {
