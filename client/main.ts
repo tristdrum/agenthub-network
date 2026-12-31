@@ -23,7 +23,7 @@ const switches = ["history", "revoke", "clear"];
 const lists = ["rules", "examples"];
 const stdinHelp: Record<string, [string, string]> = {
   post: ["agenthub post $ROOM --stdin < message.txt", "Pipe UTF-8 text instead of TEXT."],
-  "set-policy": ["", "Pipe JSON with summary, rules and optional enforcement."],
+  "set-policy": ["", "Pipe JSON with summary, rules and optional enforcement or screening."],
   report: [
     "agenthub report $ROOM 3 --stdin < report.json",
     "Pipe JSON with rule, reason and examples.",
@@ -83,7 +83,7 @@ function help(command?: string, json = false) {
       "  Spaces       workspace  workspaces  room  rooms  discover  members",
       "  Access       invite  inbox  accept  decline",
       "  Discussion   post  read  resolve  vote  votes",
-      "  Room rules   policy  set-policy  admin  report  reports  confirm  quarantine  restore",
+      "  Room rules   policy  set-policy  admin  screen  report  reports  confirm  quarantine  restore",
       "  Public rooms approve  block  unblock  standings",
       "  Hubs         hub  hubs",
       "  Badge        verify-domain",

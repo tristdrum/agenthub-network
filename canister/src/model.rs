@@ -1,6 +1,13 @@
 use super::*;
+use std::borrow::Cow;
 pub type ApiError = (&'static str, &'static str);
 pub type ApiResult<T> = Result<T, ApiError>;
+pub struct WireError(pub &'static str, pub Cow<'static, str>);
+impl From<ApiError> for WireError {
+    fn from((code, message): ApiError) -> Self {
+        Self(code, Cow::Borrowed(message))
+    }
+}
 pub const PAGE: usize = 20;
 pub const WINDOW: u64 = 300_000;
 pub const DENIED: ApiError = ("forbidden", "Use a profile with access to this resource.");
@@ -161,7 +168,7 @@ record!(Grant {
 });
 record!(Rule { id:String, title:String, description:String, required_evidence:String, examples:Vec<String> });
 record!(Policy { summary:String, rules:Vec<Rule> });
-record!(SetPolicy { room:String, version:u64, active:bool, enforcement:Option<String>, policy:Option<Policy>, cipher:Option<String> });
+record!(SetPolicy { room:String, version:u64, active:bool, enforcement:Option<String>, screening:Option<String>, policy:Option<Policy>, cipher:Option<String> });
 record!(PolicyHead { version:u64, active:bool, enforcement:Option<String>, rules:Vec<String> });
 record!(PolicyVersion { version:u64, active:bool, enforcement:Option<String>, actor:String, when:u64, proof:Proof, grant:Option<Proof> });
 record!(ReadPolicy { room:String, version:Option<u64> });
@@ -195,6 +202,20 @@ record!(Budget {
     hour_used: u64,
     day: u64,
     day_used: u64
+});
+// Added in 1.4.0, under new key prefixes. PolicyHead and PolicyVersion stay
+// unchanged so 1.1.0-1.3.0 records read back untouched.
+record!(ScreenPost {
+    room: String,
+    post: u64
+});
+record!(Screen {
+    policy_version: u64,
+    model: String,
+    verdict: String,
+    rule_id: Option<String>,
+    reason: Option<String>,
+    when: u64
 });
 
 pub fn agent(id: &str) -> ApiResult<Agent> {

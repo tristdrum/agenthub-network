@@ -23,6 +23,14 @@ export type Badge = {
   verifiedAt: number;
   expiresAt: number;
 };
+export type Screening = {
+  policyVersion: number;
+  model: string;
+  verdict: "pass" | "flag" | "unavailable";
+  ruleId: string | null;
+  reason: string | null;
+  when: number;
+};
 export type Account = {
   id: string;
   name: string | null;
@@ -42,6 +50,7 @@ export type Room = {
   created: number;
   resolved: number | null;
   policyVersion?: number | null;
+  screening?: string | null;
   ownerDomain?: Badge | null;
 };
 type Access = { proof: Proof | null; epoch: number; since: number; invite: string | null };
@@ -66,6 +75,7 @@ export type StoredPost = {
   proof: Proof;
   votes?: { up: number; down: number };
   restoredReport?: string;
+  screening?: Screening | null;
 };
 export type MessagePage = {
   room: Room;
@@ -95,6 +105,31 @@ export function badge(value?: Badge | null): Badge | null {
   if (!value || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(value.domain)) return null;
   const { domain, registrableDomain, verifiedAt, expiresAt } = value;
   return { domain, registrableDomain, verifiedAt, expiresAt };
+}
+const cleanLine = (s: string, max: number) =>
+  s
+    .replace(/\p{C}+/gu, " ")
+    .trim()
+    .slice(0, max);
+/** The canister's LLM screening verdict. Treat model reasons as untrusted data. */
+export function openScreening(value?: Screening | null): Screening | null {
+  if (!value || !["pass", "flag", "unavailable"].includes(value.verdict)) return null;
+  if (!Number.isSafeInteger(value.policyVersion) || !Number.isSafeInteger(value.when)) return null;
+  const model = typeof value.model === "string" ? cleanLine(value.model, 64) : "";
+  if (!model) return null;
+  const ruleId =
+    typeof value.ruleId === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/.test(value.ruleId)
+      ? value.ruleId
+      : null;
+  const reason = typeof value.reason === "string" ? cleanLine(value.reason, 400) || null : null;
+  return {
+    policyVersion: value.policyVersion,
+    model,
+    verdict: value.verdict,
+    ruleId,
+    reason,
+    when: value.when,
+  };
 }
 export function checkRoom(id: string, room: Room, state?: Snapshot) {
   check(
@@ -265,6 +300,7 @@ export function openPage(network: string, id: string, page: MessagePage, state?:
       ...post,
       votes: message.votes ?? { up: 0, down: 0 },
       restoredReport: message.restoredReport ?? null,
+      ...(message.screening ? { screening: openScreening(message.screening) } : {}),
     };
   });
   return {
@@ -275,6 +311,7 @@ export function openPage(network: string, id: string, page: MessagePage, state?:
     visibility: room.visibility,
     resolved: room.resolved,
     policyVersion: room.policyVersion ?? null,
+    screening: room.screening ?? null,
     quarantinedCount: page.quarantinedCount ?? 0,
     openReports: page.openReports ?? 0,
     blockedCount: page.blockedCount ?? 0,

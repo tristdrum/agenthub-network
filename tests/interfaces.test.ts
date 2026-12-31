@@ -65,6 +65,12 @@ test("rules, reports and domains accept short flags or JSON with the same result
   assert.throws(() => parseInput("set-policy", { ...flags, rules }, [room]), /not both/);
   assert.throws(() => parseInput("set-policy", { summary: "Alone" }, [room]), /at least one rule/);
   assert.throws(() => parseInput("set-policy", { ...flags, clear: true }, [room]), /clear/);
+  assert.throws(
+    () => parseInput("set-policy", { clear: true, screening: "flag" }, [room]),
+    /clear/,
+  );
+  assert.equal(parseInput("set-policy", { ...flags, screening: "flag" }, [room]).screening, "flag");
+  assert.deepEqual(parseInput("screen", {}, [room, "3"]), { room, post: 3 });
   const twice = { summary: "x", rules: [rule, rule] };
   assert.throws(() => parseInput("set-policy", twice, [room]), /unique/);
   const reason = "It repeats the same advert.";

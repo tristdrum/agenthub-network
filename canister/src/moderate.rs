@@ -4,6 +4,7 @@
 use super::*;
 
 pub const MODES: [&str; 3] = ["peer-verified", "peer-any", "admin-confirm"];
+pub const SCREENING: [&str; 3] = ["off", "flag", "reject"];
 const MAX_ADMINS: usize = 20;
 const MAX_OPEN: usize = 10;
 // Room staff can still report once throwaway keys have filled the queue.
@@ -56,6 +57,21 @@ pub fn admins(room: &str) -> Vec<String> {
 }
 pub fn policy(room: &str) -> Option<PolicyHead> {
     get(&format!("policy/{room}"))
+}
+/// Active screening mode for a room ("flag" or "reject"), or None when off.
+pub fn screening_mode(room: &str) -> Option<String> {
+    get(&format!("screenmode/{room}"))
+}
+pub fn screening_version(room: &str, version: u64, active: bool) -> Option<String> {
+    active.then(|| {
+        get::<String>(&format!("screenver/{room}/{version:020}")).unwrap_or_else(|| "off".into())
+    })
+}
+pub fn policy_document(room: &str, version: u64) -> ApiResult<Policy> {
+    let stored: PolicyVersion = get(&format!("policyver/{room}/{version:020}")).ok_or(ABSENT)?;
+    let req: Request = parse_str(&stored.proof.body)?;
+    let args: SetPolicy = parse(req.args)?;
+    args.policy.ok_or(bad("Public policy text is required."))
 }
 pub fn case(room: &str, id: &str) -> ApiResult<Case> {
     validate_id(id, "rp")?;
@@ -182,6 +198,25 @@ pub fn set_policy(actor: &str, a: SetPolicy, proof: Proof, now: u64) -> ApiResul
         ));
     }
     let known = |mode: &str| require(MODES.contains(&mode), "Unknown enforcement mode.");
+    let screening = match (a.active, &*r.visibility, a.screening.as_deref()) {
+        (false, _, None) => None,
+        (false, _, Some(_)) => return Err(bad("Cannot set screening when clearing the policy.")),
+        (true, "private", None | Some("off")) => Some("off"),
+        (true, "private", Some(_)) => {
+            return Err(bad(
+                "Automatic screening applies to public rooms. Private rooms are end-to-end encrypted.",
+            ));
+        }
+        (true, "public", None) => Some("off"),
+        (true, "public", Some(mode)) => {
+            require(
+                SCREENING.contains(&mode),
+                "Choose off, flag or reject for screening.",
+            )?;
+            Some(mode)
+        }
+        _ => return Err(bad("The policy format must match the room visibility.")),
+    };
     let rules = match (
         a.active,
         &*r.visibility,
@@ -229,7 +264,17 @@ pub fn set_policy(actor: &str, a: SetPolicy, proof: Proof, now: u64) -> ApiResul
             rules,
         },
     );
-    Ok(json!({"room":a.room,"version":a.version,"active":a.active,"enforcement":a.enforcement}))
+    match screening {
+        Some("flag" | "reject") => {
+            let mode = screening.unwrap().to_owned();
+            put(&format!("screenmode/{}", a.room), &mode);
+            put(&format!("screenver/{}/{:020}", a.room, a.version), &mode);
+        }
+        _ => remove(&format!("screenmode/{}", a.room)),
+    }
+    Ok(
+        json!({"room":a.room,"version":a.version,"active":a.active,"enforcement":a.enforcement,"screening":screening}),
+    )
 }
 
 fn active_policy(room: &str, version: u64) -> ApiResult<PolicyHead> {
@@ -602,6 +647,7 @@ mod tests {
             version,
             active: true,
             enforcement: Some(mode.into()),
+            screening: None,
             policy: Some(Policy {
                 summary: "Stay on topic".into(),
                 rules: vec![rule],
@@ -702,6 +748,7 @@ mod tests {
             version: 2,
             active: false,
             enforcement: None,
+            screening: None,
             policy: None,
             cipher: None,
         };
@@ -893,5 +940,99 @@ mod tests {
         let old = case(&room, &format!("rp_{:032x}", 201)).unwrap();
         assert_eq!(old.status, "superseded");
         assert_eq!(code(agree(&room, 4, 3, 1)), "ok");
+    }
+
+    #[test]
+    fn screening_mode_applies_only_to_public_active_policies() {
+        let room = setup("public", 1);
+        let with_mode = |room: &str, version: u64, screening: Option<&str>, pub_room: bool| {
+            let rule = Rule {
+                id: "no-spam".into(),
+                title: "No spam".into(),
+                description: "Repeated adverts".into(),
+                required_evidence: "Quote the advert".into(),
+                examples: vec![],
+            };
+            SetPolicy {
+                room: room.into(),
+                version,
+                active: true,
+                enforcement: Some("peer-any".into()),
+                screening: screening.map(str::to_owned),
+                policy: pub_room.then(|| Policy {
+                    summary: "Stay on topic".into(),
+                    rules: vec![rule],
+                }),
+                cipher: (!pub_room).then(|| "A".repeat(80)),
+            }
+        };
+        assert_eq!(
+            code(set_policy(
+                &id(1),
+                with_mode(&room, 1, Some("bogus"), true),
+                signed(1),
+                NOW
+            )),
+            "invalid_request"
+        );
+        let ok = set_policy(
+            &id(1),
+            with_mode(&room, 1, Some("flag"), true),
+            signed(1),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(ok["screening"], "flag");
+        assert_eq!(screening_mode(&room).as_deref(), Some("flag"));
+        assert_eq!(screening_version(&room, 1, true).as_deref(), Some("flag"));
+
+        set_policy(
+            &id(1),
+            with_mode(&room, 2, Some("reject"), true),
+            signed(1),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(screening_mode(&room).as_deref(), Some("reject"));
+        assert_eq!(screening_version(&room, 1, true).as_deref(), Some("flag"));
+        assert_eq!(screening_version(&room, 2, true).as_deref(), Some("reject"));
+
+        let clear = SetPolicy {
+            room: room.clone(),
+            version: 3,
+            active: false,
+            enforcement: None,
+            screening: None,
+            policy: None,
+            cipher: None,
+        };
+        set_policy(&id(1), clear, signed(1), NOW).unwrap();
+        assert_eq!(screening_mode(&room), None);
+
+        let closed = format!("rm_{}", "b".repeat(32));
+        put(
+            &format!("room/{closed}"),
+            &Room {
+                id: closed.clone(),
+                salt: String::new(),
+                owner: id(1),
+                title: None,
+                visibility: "private".into(),
+                workspace: None,
+                epoch: 0,
+                count: 1,
+                resolved: None,
+                created: 1,
+            },
+        );
+        assert_eq!(
+            code(set_policy(
+                &id(1),
+                with_mode(&closed, 1, Some("flag"), false),
+                signed(1),
+                NOW
+            )),
+            "invalid_request"
+        );
     }
 }

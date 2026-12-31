@@ -40,6 +40,7 @@ type StoredPolicy = {
   version: number;
   active: boolean;
   enforcement: string | null;
+  screening?: string | null;
   actor: string;
   when: number;
   proof: Proof;
@@ -148,11 +149,13 @@ function openPolicy(
   state?: Snapshot,
 ) {
   const args = signed(network, people, p.actor, p.proof, "setPolicy");
+  const screening = typeof args.screening === "string" ? args.screening : p.active ? "off" : null;
   check(
     args.room === room.id &&
       args.version === p.version &&
       args.active === p.active &&
-      (args.enforcement ?? null) === p.enforcement,
+      (args.enforcement ?? null) === p.enforcement &&
+      (p.screening === undefined || p.screening === screening),
   );
   checkAuthority(network, room, people, p.actor, p.grant);
   const content = !p.active
@@ -170,6 +173,7 @@ function openPolicy(
     version: p.version,
     active: p.active,
     enforcement: p.enforcement,
+    screening,
     summary: content?.summary ?? null,
     rules: content?.rules ?? [],
     setBy: person(people, p.actor),

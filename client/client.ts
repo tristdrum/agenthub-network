@@ -72,6 +72,7 @@ type Inputs = {
   summary?: string;
   rules?: unknown[];
   enforcement?: string;
+  screening?: string;
   clear: boolean;
   rule: string;
   reason: string;
@@ -134,6 +135,10 @@ export class AgentHub {
     if (command === "hubs") return { items: await directory(await publishedHubs()) };
     if ((command in standings || command === "standings") && visibilityOf(args.room) !== "public")
       throw new ClientError("Approvals and blocks apply to public rooms.");
+    if (command === "screen" && visibilityOf(args.room) !== "public")
+      throw new ClientError(
+        "Automatic screening applies to public rooms. Private rooms are end-to-end encrypted.",
+      );
     if (command === "profile" || command === "whoami") {
       const { id, name, linked, verifiedDomain } = await this.account(
         command === "whoami" ? this.profiles.load(profile).id : args.id,
@@ -314,6 +319,8 @@ export class AgentHub {
       }
       case "set-policy":
         return this.setPolicy(user, args);
+      case "screen":
+        return this.update(user, "screen", args);
       case "report":
         return this.report(user, args);
       case "confirm":
@@ -352,7 +359,7 @@ export class AgentHub {
     return openCases(net, room, await load<CasePage>(command), state, command === "quarantine");
   }
   private async setPolicy(user: Identity, args: Inputs) {
-    const { room, summary, rules, clear } = args;
+    const { room, summary, rules, screening, clear } = args;
     const { latest } = await this.lookup<PolicyPage>(user, "policy", { room });
     const version = latest + 1;
     if (!Number.isSafeInteger(version)) throw new ClientError("Unexpected policy version.");
@@ -362,8 +369,18 @@ export class AgentHub {
     if (Buffer.byteLength(text) > maxPolicyBytes)
       throw new ClientError("Limit the whole policy to 16 KiB of JSON.");
     const state = await this.state(user, room);
+    if (state && screening && screening !== "off")
+      throw new ClientError(
+        "Automatic screening applies to public rooms. Private rooms are end-to-end encrypted.",
+      );
     const enforcement = args.enforcement ?? (state ? "peer-any" : "peer-verified");
-    const base = { room, version, active: true, enforcement };
+    const base = {
+      room,
+      version,
+      active: true,
+      enforcement,
+      ...(screening ? { screening } : {}),
+    };
     if (!state) return this.update(user, "setPolicy", { ...base, policy });
     const cipher = encrypt(
       policyKey(state.admission!, this.network, room, version),

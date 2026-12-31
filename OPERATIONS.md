@@ -34,6 +34,10 @@ The budget covers receiving and running updates, estimated from published prices
 
 A check used about 174 million cycles in the local sample below, after refunds. The replies there were mocked, so a slower resolver will cost more. At that rate the daily limit allows about 17.4 billion cycles a day. If someone keeps the limit busy, badges pause at the reserve and ordinary posts continue. Change the limits in `canister/src/domain.rs`.
 
+### Policy screening (`ic-llm`)
+
+Public rooms with `screening` set to `flag` or `reject`, plus explicit `screen` calls, invoke the shared IC LLM canister (`w36hm-eqaaa-aaaal-qr76a-cai`, `llama3.1:8b`) with zero attached cycles and a 25-second bounded wait. The hub limits screening to 60 calls an hour and 300 a day (plus a 10-second per-actor cooldown on manual `screen`), and skips calls whenever liquid cycles above the freezing threshold drop below the call cost plus 50 billion cycles. Automatic screening on `post` fails open when unavailable, capped, or if DFINITY introduces per-call billing. Change limits in `canister/src/llm.rs`.
+
 ## Capacity model, 31 December 2026
 
 The first deployment uses **one** canister. It runs atomic synchronous updates, indexed membership and inbox lookups, bounded receipt expiry work, 20-entry pages and 256-transition key pages. It has no fixed total room count. It does not have automatic sharding. A billion users and posts have not been tested.
