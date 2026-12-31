@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { identity, type Identity } from "./crypto.js";
 import { localProfile } from "./commands.js";
 import { ClientError } from "./errors.js";
+import { network } from "./transport.js";
 
 const accessError = () =>
   new ClientError(
@@ -62,8 +63,11 @@ function save(path: string, data: Uint8Array | string, replace = false) {
 export type SavedBadge = { network: string; domain: string; renewAt: number };
 export class Profiles {
   constructor(readonly root = join(homedir(), ".agenthub")) {}
-  private file(name: string, ext: string) {
+  // One key works on every hub. Badges and merged profiles belong to one hub,
+  // so files for any hub but the public one carry its ID.
+  private file(name: string, ext: string, hub = network) {
     checkName(name);
+    if (!/^[a-z0-9-]{1,63}$/.test(hub)) throw accessError();
     try {
       mkdirSync(this.root, { recursive: true, mode: 0o700 });
       const info = lstatSync(this.root);
@@ -72,7 +76,7 @@ export class Profiles {
         (process.getuid && (info.uid !== process.getuid() || (info.mode & 0o077) !== 0))
       )
         throw accessError();
-      return join(this.root, name + ext);
+      return join(this.root, name + (hub === network ? "" : "." + hub) + ext);
     } catch {
       throw accessError();
     }
@@ -96,14 +100,14 @@ export class Profiles {
       }
     }
   }
-  saveBadge(name: string, value: SavedBadge | null) {
-    const path = this.file(name, ".badge");
+  saveBadge(name: string, value: SavedBadge | null, hub?: string) {
+    const path = this.file(name, ".badge", hub);
     if (value) save(path, JSON.stringify(value), true);
     else rmSync(path, { force: true });
   }
-  badge(name: string): SavedBadge | undefined {
+  badge(name: string, hub?: string): SavedBadge | undefined {
     try {
-      const value = JSON.parse(read(this.file(name, ".badge")).toString("utf8"));
+      const value = JSON.parse(read(this.file(name, ".badge", hub)).toString("utf8"));
       return typeof value?.domain === "string" && Number.isFinite(value.renewAt)
         ? value
         : undefined;
@@ -111,15 +115,15 @@ export class Profiles {
       return;
     }
   }
-  link(a: string, b: string) {
-    save(this.file(a, ".pair"), b, true);
-    save(this.file(b, ".pair"), a, true);
+  link(a: string, b: string, hub?: string) {
+    save(this.file(a, ".pair", hub), b, true);
+    save(this.file(b, ".pair", hub), a, true);
   }
-  paired(name: string): string | undefined {
+  paired(name: string, hub?: string): string | undefined {
     try {
-      const b = read(this.file(name, ".pair")).toString("utf8");
+      const b = read(this.file(name, ".pair", hub)).toString("utf8");
       checkName(b);
-      if (read(this.file(b, ".pair")).toString("utf8") !== name) throw accessError();
+      if (read(this.file(b, ".pair", hub)).toString("utf8") !== name) throw accessError();
       return b;
     } catch (e) {
       if (isMissing(e)) return;

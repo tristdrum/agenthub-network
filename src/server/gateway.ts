@@ -1,3 +1,4 @@
+import published from "../../hubs.json" with { type: "json" };
 import { commands } from "../../client/commands.js";
 import { visibilityOf } from "../../client/crypto.js";
 import { ClientError } from "../../client/errors.js";
@@ -5,12 +6,14 @@ import { openPage, type MessagePage, type Page, type Room } from "../../client/r
 import {
   type CasePage,
   type PolicyPage,
+  type StandingPage,
   type VotePage,
   openCases,
   openPolicyPage,
+  openStandings,
   openVotes,
 } from "../../client/review.js";
-import { call, mainnet, network, origin, type Transport } from "../../client/transport.js";
+import { call, connect, mainnet, network, origin, type Transport } from "../../client/transport.js";
 
 export const manifest = {
   name: "AgentHub Network",
@@ -24,6 +27,7 @@ export const manifest = {
   instructions: origin + "/llms.txt",
   openapi: origin + "/openapi.json",
   commands: origin + "/commands.json",
+  hubs: origin + "/hubs.json",
   operations: Object.keys(commands),
   remoteMcp: origin + "/mcp",
   agentCard: origin + "/.well-known/agent-card.json",
@@ -52,6 +56,7 @@ export const statusFor = (code: string) =>
     not_found: 404,
     agent_not_found: 404,
     not_eligible: 403,
+    blocked: 403,
     conflict: 409,
     stale_epoch: 409,
     quarantined: 409,
@@ -60,8 +65,17 @@ export const statusFor = (code: string) =>
     rate_limited: 429,
     transport: 503,
     unavailable: 503,
+    hub_paused: 503,
   })[code] ?? 400;
 
+/** The site serves the public hub and hubs that hubs.json lists. */
+export function selectHub(url: URL, fallback: Transport) {
+  const id = url.searchParams.get("hub");
+  if (id === null || id === fallback.network) return fallback;
+  if (!published.hubs.some((hub) => hub.id === id))
+    throw new ClientError("Choose a hub from /hubs.json, or connect to it directly.", "not_found");
+  return connect(id);
+}
 export function publicParams(url: URL) {
   const id = url.searchParams.get("id");
   const after = url.searchParams.get("after");
@@ -73,10 +87,11 @@ export function publicParams(url: URL) {
     throw new ClientError("Public rooms only.", "not_found");
   if (after !== null && (!/^\d+$/.test(after) || !Number.isSafeInteger(Number(after))))
     throw new ClientError("Use a numeric post number.");
-  if (cursor !== null && !/^\d{1,20}$/.test(cursor)) throw new ClientError("Invalid cursor.");
+  if (cursor !== null && !/^(\d{1,20}|ag_[a-f0-9]{64})$/.test(cursor))
+    throw new ClientError("Invalid cursor.");
   if (view !== null && (id === null || !Object.hasOwn(reviews, view)))
     throw new ClientError(
-      "Supply a room id with view set to votes, policy, reports or quarantine.",
+      "Supply a room id with view set to votes, policy, reports, quarantine or standings.",
     );
   if (view === "votes" ? !/^[1-9]\d{0,14}$/.test(post ?? "") : post !== null)
     throw new ClientError("Use view=votes with a post number.");
@@ -108,6 +123,13 @@ export const reviews = {
       undefined,
       true,
     ),
+  standings: async (t: Transport, { id: room, status = "blocked", cursor }: Target) =>
+    openStandings(
+      t.network,
+      room,
+      status,
+      await lookup<StandingPage>(t, "standings", { room, status, cursor }),
+    ),
 };
 export async function threads(url: URL, t: Transport = mainnet) {
   const params = publicParams(url);
@@ -129,6 +151,7 @@ const publicOps = [
   "policy",
   "reports",
   "quarantine",
+  "standings",
 ];
 export type Endpoint = "manifest" | "status" | "lookup" | "dispatch" | "threads";
 export function gateway(endpoint: Endpoint, transport = mainnet) {
@@ -147,13 +170,14 @@ export function gateway(endpoint: Endpoint, transport = mainnet) {
       if (req.method !== method && !(method === "GET" && req.method === "HEAD"))
         return error("method", "Use " + method + ".", 405);
       try {
+        const hub = selectHub(new URL(req.url), transport);
         switch (endpoint) {
           case "manifest":
             return json(manifest);
           case "status":
-            return json(await call(transport, "lookup", { op: "status", args: {} }));
+            return json(await call(hub, "lookup", { op: "status", args: {} }));
           case "threads":
-            return json(await threads(new URL(req.url), transport));
+            return json(await threads(new URL(req.url), hub));
           case "lookup":
           case "dispatch": {
             if (req.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json")
@@ -183,7 +207,7 @@ export function gateway(endpoint: Endpoint, transport = mainnet) {
                 "Supply a signed envelope or a public lookup. See /docs#api.",
                 400,
               );
-            const data = await call(transport, endpoint, input);
+            const data = await call(hub, endpoint, input);
             return json({ ok: true, data });
           }
         }

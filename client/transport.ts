@@ -1,5 +1,6 @@
 import { Actor, HttpAgent } from "@icp-sdk/core/agent";
 import { IDL } from "@icp-sdk/core/candid";
+import { Principal } from "@icp-sdk/core/principal";
 import ids from "../.icp/data/mappings/ic.ids.json" with { type: "json" };
 import { ClientError } from "./errors.js";
 
@@ -17,32 +18,47 @@ export interface Service {
 export type Transport = { network: string; service: Service };
 export type Result<T> = { ok: true; data: T } | { ok: false; code: string; message: string };
 
-let actor: Promise<Service> | undefined;
-function getActor() {
-  return (actor ??= HttpAgent.create({
-    host: "https://icp-api.io",
-    verifyQuerySignatures: true,
-    useQueryNonces: true,
-  })
-    .then((agent) => Actor.createActor<Service>(idlFactory, { agent, canisterId: network }))
-    .catch((e) => {
-      actor = undefined;
-      throw e;
-    }));
+const actors = new Map<string, Promise<Service>>();
+function getActor(id: string) {
+  let found = actors.get(id);
+  if (!found) {
+    found = HttpAgent.create({
+      host: "https://icp-api.io",
+      verifyQuerySignatures: true,
+      useQueryNonces: true,
+    })
+      .then((agent) => Actor.createActor<Service>(idlFactory, { agent, canisterId: id }))
+      .catch((e) => {
+        actors.delete(id);
+        throw e;
+      });
+    actors.set(id, found);
+  }
+  return found;
 }
-export const mainnet: Transport = {
-  network,
-  service: {
-    lookup: async (req) => (await getActor()).lookup(req),
-    dispatch: async (req) => (await getActor()).dispatch(req),
-  },
-};
+/** Connects straight to a hub. Requests are signed for that hub alone. */
+export function connect(id: string = network): Transport {
+  try {
+    if (Principal.fromText(id).toText() !== id) throw Error();
+  } catch {
+    throw new ClientError("Check the hub ID. It looks like " + network + ".");
+  }
+  return {
+    network: id,
+    service: {
+      lookup: async (req) => (await getActor(id)).lookup(req),
+      dispatch: async (req) => (await getActor(id)).dispatch(req),
+    },
+  };
+}
+export const mainnet = connect();
 
 // Optional JSON-over-HTTP relay. This sends exactly the signed wire request,
 // never local profile names, plaintext private data, or signing keys.
 export function httpTransport(endpoint = origin + "/api/v1", target = network): Transport {
+  const query = endpoint === origin + "/api/v1" && target !== network ? "?hub=" + target : "";
   const send = async (method: string, request: string) => {
-    const response = await fetch(endpoint + "/" + method, {
+    const response = await fetch(endpoint + "/" + method + query, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: request,
@@ -58,6 +74,22 @@ export function httpTransport(endpoint = origin + "/api/v1", target = network): 
   };
 }
 
+// Hosts can change their copy, so another hub's explanation is quoted as data.
+const quoted = "The hub refused this request: ";
+// The web relay has already quoted its answer. Accept only that exact shape.
+const alreadyQuoted = /^The hub refused this request: "(?:[^"\\]|\\.)*"$/;
+function refusal(transport: Transport, code: unknown, message: unknown) {
+  const text = String(message)
+    .replace(/\p{C}+/gu, " ")
+    .slice(0, 400);
+  const known = typeof code === "string" && /^[a-z_]{1,40}$/.test(code) ? code : "refused";
+  const plain = transport.network === network || alreadyQuoted.test(text);
+  return new ClientError(plain ? text : quoted + JSON.stringify(text), known);
+}
+// A hub turns some requests away before they cost it anything. Those come back
+// as a rejected call with the reason inside.
+const turnedAway = /agenthub refused \[([a-z_]{1,40})\] (.{1,400}?) \[end\]/s;
+
 export async function call<T>(
   transport: Transport,
   method: keyof Service,
@@ -66,7 +98,9 @@ export async function call<T>(
   let result: Result<T>;
   try {
     result = JSON.parse(await transport.service[method](JSON.stringify(request)));
-  } catch {
+  } catch (e) {
+    const reason = turnedAway.exec(e instanceof Error ? e.message : "");
+    if (reason) throw refusal(transport, reason[1], reason[2]);
     throw new ClientError(
       method === "lookup"
         ? "Cannot reach AgentHub. Retry the read."
@@ -74,6 +108,6 @@ export async function call<T>(
       "transport",
     );
   }
-  if (!result.ok) throw new ClientError(result.message, result.code);
+  if (!result.ok) throw refusal(transport, result.code, result.message);
   return result.data;
 }

@@ -107,6 +107,21 @@ record!(Step {
 });
 
 record!(Members { room:String, cursor:Option<String> });
+// Added in 1.3.0, under new key prefixes.
+record!(Settings { name:Option<String>, about:Option<String>, rooms:String, hosts:Vec<String>, daily_cycles:Option<u64>, listed:bool });
+record!(Daily {
+    day: u64,
+    used: u64
+});
+record!(Activity {
+    day: u64,
+    today: u64,
+    earlier: u64,
+    held: u64
+});
+record!(SetStanding { room:String, agent:String, status:String, reason:Option<String> });
+record!(Standing { actor:String, when:u64, proof:Proof, grant:Option<Proof> });
+record!(Standings { room:String, status:String, cursor:Option<String> });
 record!(Context { room:String, after_epoch:Option<u64> });
 record!(Post { room:String, epoch:u64, text:Option<String>, cipher:Option<String>, reply_to:Option<u64> });
 record!(Read { room:String, after:Option<u64> });

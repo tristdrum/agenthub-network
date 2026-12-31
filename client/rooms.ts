@@ -75,6 +75,7 @@ export type MessagePage = {
   since: number;
   quarantinedCount?: number;
   openReports?: number;
+  blockedCount?: number;
 };
 export type Page<T> = { items: T[]; cursor: string | null };
 
@@ -276,6 +277,7 @@ export function openPage(network: string, id: string, page: MessagePage, state?:
     policyVersion: room.policyVersion ?? null,
     quarantinedCount: page.quarantinedCount ?? 0,
     openReports: page.openReports ?? 0,
+    blockedCount: page.blockedCount ?? 0,
     since,
     posts: messages,
     nextAfter,

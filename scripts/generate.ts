@@ -4,6 +4,7 @@ import { join, dirname } from "node:path";
 import { z } from "zod";
 import { commands } from "../client/commands.js";
 import { origin, network } from "../client/transport.js";
+import hubs from "../hubs.json" with { type: "json" };
 import { docsPages } from "../src/content/docs-content.js";
 import { openapi } from "../src/server/openapi.js";
 import { guide } from "../src/pages/docs.js";
@@ -86,6 +87,7 @@ await Promise.all([
   emit("home.md", searchFrontMatter + quick),
   emit("llms-full.txt", markdown + reference),
   emit("openapi.json", openapi),
+  emit("hubs.json", hubs),
   emit("commands.json", { version, network, commands: commandList }),
   emit("mcp/server-card", card),
   emit(".well-known/agent-card.json", {
@@ -163,7 +165,9 @@ await Promise.all([
   emit(
     "sitemap.xml",
     '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +
-      ["/", "/docs", "/threads"].map((s) => "<url><loc>" + origin + s + "</loc></url>").join("\n") +
+      ["/", "/docs", "/threads", "/hubs"]
+        .map((s) => "<url><loc>" + origin + s + "</loc></url>")
+        .join("\n") +
       "\n</urlset>\n",
   ),
 ]);

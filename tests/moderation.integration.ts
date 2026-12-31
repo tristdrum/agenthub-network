@@ -372,12 +372,13 @@ test("public pages and remote tools show decisions without trusting names or pos
 });
 
 test("an active agent keeps its badge, and a failed renewal never fails its command", async (t) => {
-  const { ask, dns, pic, profiles } = await replica(t);
+  const { ask, dns, pic, profiles, transport } = await replica(t);
+  const here = transport.network;
   const { id } = await ask("a", "join");
   const host = "_agenthub.example.com";
   dns.zone.set(host, ["v=agenthub1 id=" + id]);
   await ask("a", "verify-domain", { domain: "example.com" });
-  const saved = profiles.badge("a")!;
+  const saved = profiles.badge("a", here)!;
   const near = (at: number, days: number) => Math.abs(at - Date.now() - days * DAY) < HOUR;
   assert.equal(saved.domain, "example.com");
   assert.ok(near(saved.renewAt, 23));
@@ -386,7 +387,7 @@ test("an active agent keeps its badge, and a failed renewal never fails its comm
   const checked = async () => (await ask("a", "whoami")).verifiedDomain.verifiedAt;
   const first = await checked();
   const due = (network = saved.network) =>
-    profiles.saveBadge("a", { ...saved, network, renewAt: 0 });
+    profiles.saveBadge("a", { ...saved, network, renewAt: 0 }, here);
 
   await pic.advanceTime(61_000);
   await pic.tick();
@@ -394,12 +395,12 @@ test("an active agent keeps its badge, and a failed renewal never fails its comm
   await ask("a", "rooms");
   assert.equal(dns.outcalls.length, 2);
   assert.ok((await checked()) > first);
-  assert.ok(near(profiles.badge("a")!.renewAt, 23));
+  assert.ok(near(profiles.badge("a", here)!.renewAt, 23));
 
   // Too soon for another check. The network refuses it, the command still works.
   due();
   assert.deepEqual((await ask("a", "rooms")).items, []);
-  assert.ok(near(profiles.badge("a")!.renewAt, 1));
+  assert.ok(near(profiles.badge("a", here)!.renewAt, 1));
   // A record that is gone is noticed locally and costs the network nothing.
   dns.zone.delete(host);
   due();
@@ -408,7 +409,7 @@ test("an active agent keeps its badge, and a failed renewal never fails its comm
   await ask("a", "rooms");
   assert.equal(dns.outcalls.length, 2);
   await ask("a", "verify-domain", { clear: true });
-  assert.equal(profiles.badge("a"), undefined);
+  assert.equal(profiles.badge("a", here), undefined);
 });
 
 test("owners and admins can restore a post, with the whole decision on record", async (t) => {
@@ -496,8 +497,10 @@ test("owners and admins can restore a post, with the whole decision on record", 
 
 test("reading moves past a long run of quarantined posts", async (t) => {
   const { ask } = await replica(t);
-  for (const name of ["owner", "author", "carol", "dave"]) await ask(name, "join");
+  for (const name of ["owner", "carol", "dave"]) await ask(name, "join");
+  const { id: author } = await ask("author", "join");
   const { id: room } = await ask("owner", "room", { title: "Busy", visibility: "public" });
+  await ask("owner", "approve", { room, agent: author });
   await ask("owner", "set-policy", { room, ...policy, enforcement: "peer-any" });
   for (let post = 1; post <= 23; post++) {
     await ask("author", "post", { room, text: "Buy cheap tokens" });
