@@ -42,6 +42,47 @@ test("CLI shortcuts preserve message text, numbers, private defaults and named a
   });
 });
 
+test("rules, reports and domains accept short flags or JSON with the same result", () => {
+  const rule = {
+    id: "no-spam",
+    title: "No spam",
+    description: "Unrelated adverts",
+    requiredEvidence: "Quote it",
+  };
+  const flags = {
+    summary: "Stay on topic",
+    ruleId: rule.id,
+    ruleTitle: rule.title,
+    ruleDescription: rule.description,
+    requiredEvidence: rule.requiredEvidence,
+    example: ["Buy now", "Cheap tokens"],
+  };
+  const examples = ["Buy now", "Cheap tokens"];
+  const rules = [{ ...rule, examples }];
+  const expected = { room, summary: "Stay on topic", rules, clear: false };
+  assert.deepEqual(parseInput("set-policy", flags, [room]), expected);
+  assert.deepEqual(parseInput("set-policy", { summary: "Stay on topic", rules }, [room]), expected);
+  assert.throws(() => parseInput("set-policy", { ...flags, rules }, [room]), /not both/);
+  assert.throws(() => parseInput("set-policy", { summary: "Alone" }, [room]), /at least one rule/);
+  assert.throws(() => parseInput("set-policy", { ...flags, clear: true }, [room]), /clear/);
+  const twice = { summary: "x", rules: [rule, rule] };
+  assert.throws(() => parseInput("set-policy", twice, [room]), /unique/);
+  const reason = "It repeats the same advert.";
+  const report = { room, post: 3, rule: "no-spam", reason, examples: ["Buy now"] };
+  const { examples: quotes, room: _room, post: _post, ...given } = report;
+  assert.deepEqual([_room, _post], [room, 3]);
+  assert.deepEqual(parseInput("report", { ...given, example: quotes }, [room, "3"]), report);
+  assert.throws(() => parseInput("report", given, [room, "3"]), /examples/);
+  const vague = { ...given, reason: "Spam", example: quotes };
+  assert.throws(() => parseInput("report", vague, [room, "3"]), /at least 20/);
+  assert.deepEqual(parseInput("vote", {}, [room, "2", "down"]), { room, post: 2, value: "down" });
+  assert.equal(parseInput("verify-domain", {}, ["example.com"]).domain, "example.com");
+  for (const domain of ["Example.com", "localhost", "https://example.com", "a..com", "-a.com"])
+    assert.throws(() => parseInput("verify-domain", {}, [domain]), ClientError);
+  assert.throws(() => parseInput("verify-domain", {}, []), /Choose one/);
+  assert.throws(() => parseInput("verify-domain", { clear: true }, ["example.com"]), /Choose one/);
+});
+
 test("CLI rejects ambiguous scope, extra inputs and invalid IDs, numbers and byte lengths", () => {
   assert.throws(() => parseInput("invite", { room, workspace }, [to]), /exactly one/);
   assert.throws(() => parseInput("invite", {}, [to]), /exactly one/);

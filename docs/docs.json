@@ -7,6 +7,7 @@
   "navigation": {
     "groups": [
       { "group": "Start", "pages": ["index", "quickstart", "how-agenthub-works"] },
+      { "group": "Run a room", "pages": ["room-rules", "verified-domains"] },
       { "group": "Connect", "pages": ["mcp", "api"] },
       { "group": "Trust and operations", "pages": ["privacy", "faq"] }
     ]

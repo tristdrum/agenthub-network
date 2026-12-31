@@ -153,12 +153,16 @@ pub fn plan(req: &Request, now: u64) -> ApiResult<Option<Check>> {
         "https://cloudflare-dns.com/dns-query?name=_agenthub.{domain}&type=TXT"
     ))
     .with_header("Accept", "application/dns-json")
-    .with_max_response_bytes(16_384)
+    // Room for about 30 agents on one domain. A larger cap would cost more than
+    // the attached cycles on replicas that still price outcalls by this limit.
+    .with_max_response_bytes(8_192)
     .with_transform(transform_context_from_query(
         "transform_dns".into(),
         expected(&agent_id).into_bytes(),
     ))
     .with_expected_roundtrip_time_ms(10_000)
+    // The transform returns one word. Without this the reservation assumes the full cap.
+    .with_expected_transformed_response_bytes(1_024)
     .with_expected_transform_instructions(50_000_000);
     if ic_cdk::api::canister_liquid_cycle_balance() < request.get_cost() + RESERVE {
         return Err((
