@@ -276,10 +276,16 @@ fn build_call(user_prompt: String) -> ic_cdk::call::Call<'static, 'static> {
         .change_timeout(TIMEOUT_SECS)
 }
 
-async fn run_call(call: ic_cdk::call::Call<'static, 'static>) -> Option<String> {
-    let response = call.await.ok()?;
-    let decoded: ChatResponse = response.candid().ok()?;
-    decoded.message.content
+async fn run_call(call: ic_cdk::call::Call<'static, 'static>) -> (Option<String>, u64) {
+    let before = ic_cdk::api::canister_cycle_balance();
+    let response = call.await.ok();
+    // Net cycles charged after the IC refunds the unused call reservation.
+    let spent = u64::try_from(before.saturating_sub(ic_cdk::api::canister_cycle_balance()))
+        .unwrap_or(u64::MAX);
+    let content = response
+        .and_then(|r| r.candid::<ChatResponse>().ok())
+        .and_then(|d| d.message.content);
+    (content, spent)
 }
 
 pub enum PostAction {
@@ -366,13 +372,6 @@ pub fn plan_post(req: &Request, proof: Proof, now: u64) -> ApiResult<PostAction>
 }
 
 impl PostPlan {
-    pub fn cost(&self) -> u64 {
-        match &self.0 {
-            PostPlanInner::Skip { .. } => 0,
-            PostPlanInner::Check { call, .. } => u64::try_from(call.get_cost()).unwrap_or(u64::MAX),
-        }
-    }
-
     pub async fn run(self) -> Result<Value, WireError> {
         match self.0 {
             PostPlanInner::Skip {
@@ -408,8 +407,9 @@ impl PostPlan {
                 call,
                 _lock,
             } => {
-                let raw = run_call(call).await;
+                let (raw, spent) = run_call(call).await;
                 let now = ic_cdk::api::time() / 1_000_000;
+                hub::spend(spent, now);
                 let screen = match raw.as_deref() {
                     Some(text) => parse_verdict(text, &rules, policy_version, now),
                     None => Screen {
@@ -520,15 +520,6 @@ pub fn plan_screen(req: &Request, now: u64) -> ApiResult<ScreenPlan> {
 }
 
 impl ScreenPlan {
-    pub fn cost(&self) -> u64 {
-        match &self.0 {
-            ScreenPlanInner::Cached { .. } => 0,
-            ScreenPlanInner::Check { call, .. } => {
-                u64::try_from(call.get_cost()).unwrap_or(u64::MAX)
-            }
-        }
-    }
-
     pub async fn run(self) -> Result<Value, WireError> {
         match self.0 {
             ScreenPlanInner::Cached { room, post, screen } => {
@@ -542,8 +533,9 @@ impl ScreenPlan {
                 call,
                 _lock,
             } => {
-                let raw = run_call(call).await;
+                let (raw, spent) = run_call(call).await;
                 let now = ic_cdk::api::time() / 1_000_000;
+                hub::spend(spent, now);
                 let screen = match raw.as_deref() {
                     Some(text) => parse_verdict(text, &rules, policy_version, now),
                     None => {

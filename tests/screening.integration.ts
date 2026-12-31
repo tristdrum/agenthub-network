@@ -162,10 +162,17 @@ test("reject mode blocks violating posts and fails open when the LLM canister is
 });
 
 test("on-demand screen caches verdicts per policy version and refreshes after a policy update", async (t) => {
-  const { ask, pic, llm } = await replica(t, undefined, true);
+  const { ask, configure, pic, llm } = await replica(t, undefined, true);
   const mock = llm!;
-  await ask("owner", "join", { name: "Owner" });
+  const { id: owner } = await ask("owner", "join", { name: "Owner" });
   const { id: reviewer } = await ask("reviewer", "join", { name: "Reviewer" });
+  await configure({
+    rooms: "anyone",
+    hosts: [owner],
+    listed: false,
+    dailyCycles: 3_500_000_000,
+    llmCanister: mock.id,
+  });
   const { id: room } = await ask("owner", "room", { title: "Review", visibility: "public" });
   await ask("owner", "post", { room, text: "Buy cheap tokens now!" });
   await assert.rejects(ask("reviewer", "screen", { room, post: 1 }), { code: "no_policy" });
@@ -175,11 +182,18 @@ test("on-demand screen caches verdicts per policy version and refreshes after a 
   await mock.reply(
     JSON.stringify({ violation: true, ruleId: "no-spam", reason: "Direct advert for tokens." }),
   );
+  const spentBefore = (await ask("guest", "hub")).budget.used as number;
   const first = await ask("reviewer", "screen", { room, post: 1 });
+  const spentAfter = (await ask("guest", "hub")).budget.used as number;
   assert.equal(first.cached, false);
   assert.equal(first.screening.verdict, "flag");
   assert.equal(first.screening.ruleId, "no-spam");
   assert.equal((await mock.stats()).calls, 1);
+  // Budget accounting must record net post-refund cycles, not the multi-billion call reservation.
+  assert.ok(
+    spentAfter - spentBefore < 500_000_000,
+    `Expected realistic LLM screen charge (<500M), got ${spentAfter - spentBefore}`,
+  );
 
   // Second call returns the cached decision without calling the LLM canister again.
   const second = await ask("reviewer", "screen", { room, post: 1 });

@@ -87,6 +87,7 @@ export async function replica(t: TestContext, installed?: string, withLlm = fals
   };
   let llm:
     | {
+        id: string;
         reply: (content: string | null) => Promise<void>;
         reject: (message: string) => Promise<void>;
         stats: () => Promise<{
@@ -111,6 +112,7 @@ export async function replica(t: TestContext, installed?: string, withLlm = fals
       await pic.updateCall({ canisterId: llmId, method: "set_reply", arg });
     };
     llm = {
+      id: llmId.toText(),
       reply: (content) =>
         send(
           0,

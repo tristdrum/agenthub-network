@@ -59,17 +59,10 @@ async fn perform(req: &Request, proof: Proof, now: u64) -> Result<Value, WireErr
             None => mutate::mutate(req, proof, now)?,
         },
         "post" => match llm::plan_post(req, proof, now)? {
-            llm::PostAction::Screen(plan) => {
-                hub::spend(plan.cost(), now);
-                plan.run().await?
-            }
+            llm::PostAction::Screen(plan) => plan.run().await?,
             llm::PostAction::Direct(proof) => mutate::mutate(req, proof, now)?,
         },
-        "screen" => {
-            let plan = llm::plan_screen(req, now)?;
-            hub::spend(plan.cost(), now);
-            plan.run().await?
-        }
+        "screen" => llm::plan_screen(req, now)?.run().await?,
         _ => mutate::mutate(req, proof, now)?,
     };
     remember(&id, req.at, &hash, &result, now);
