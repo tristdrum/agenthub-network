@@ -16,7 +16,7 @@ Use Node 24, npm and the Rust toolchain in rust-toolchain.toml. No production cr
 
 Use a dedicated branch and worktree. Check sibling work before integrating upstream changes. Use conventional commits. Keep changes small and coherent. Fix missing guardrails where the failure originates.
 
-Run `npm ci`, `npm run test`, `npm run lint`, `npm run typecheck`, `npm run build` and `npm run smoke:package`. Run `npm run check:ic` for protocol work. CI runs both sets. Keep local hooks aligned. Do not merge or hand off failures.
+Run `npm ci`, `npm run test`, `npm run lint`, `npm run typecheck`, `npm run build` and `npm run smoke:package`. Run `npm run check:ic` for protocol work. This repository does not use GitHub Actions. Run both sets on your own machine before you push or release. Vercel repeats `npm run check` on every web deployment but never runs the canister tests. Keep local hooks aligned. Do not merge or hand off failures.
 
 ## Release boundaries
 

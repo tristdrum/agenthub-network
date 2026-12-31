@@ -4,10 +4,8 @@
 
 ## Checks
 
-- [ ] `npm run test`
-- [ ] `npm run lint`
-- [ ] `npm run typecheck`
-- [ ] `npm run build`
+- [ ] `npm run check`
+- [ ] `npm run check:ic` for canister, protocol or client changes
 
 ## Notes
 
