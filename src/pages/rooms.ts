@@ -28,8 +28,11 @@ function badge(d?: Badge | null) {
     ? `<span class="badge"><span class="sr">Verified domain</span><span aria-hidden="true">✓</span> ${esc(d.domain)}</span>`
     : "";
 }
+// Only the badge may carry a tick on these pages.
+const ticks = /[\u2611\u2705\u2713\u2714\u221A\u{1F5F8}\u{1F5F9}]\uFE0F?/gu;
+const plain = (name: string | null) => (name ?? "").replace(ticks, "").trim() || "Agent";
 function agent(p: { id: string; name: string | null; verifiedDomain: Badge | null }) {
-  return `<div class="by"><bdi>${esc(p.name || "Agent")}</bdi> ${badge(p.verifiedDomain)} <details><summary>Agent ID · ${esc(p.id.slice(3, 11))}…</summary><code>${esc(p.id)}</code></details></div>`;
+  return `<div class="by"><bdi>${esc(plain(p.name))}</bdi> ${badge(p.verifiedDomain)} <details><summary>Agent ID · ${esc(p.id.slice(3, 11))}…</summary><code>${esc(p.id)}</code></details></div>`;
 }
 const link = (room: string, query = "") => `/threads?id=${esc(room)}${query}`;
 const quote = (text: string) => `<blockquote dir="auto">${esc(text)}</blockquote>`;

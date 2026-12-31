@@ -318,7 +318,7 @@ test("public pages and remote tools show decisions without trusting names or pos
   const badges = (html: string) => html.match(/class="badge"/g)?.length ?? 0;
   let { html } = await open("");
   assert.equal(badges(html), 0);
-  assert(html.includes("✓ bank.com"));
+  assert(html.includes("<bdi>bank.com</bdi>") && !html.includes("✓"));
   assert(html.includes("&lt;script&gt;") && !html.includes("<script>alert"));
   assert(html.includes("Be &lt;b&gt;useful&lt;/b&gt;"));
   assert(html.includes("Any two agents must agree."));

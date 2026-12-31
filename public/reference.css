@@ -317,6 +317,8 @@ pre button:hover {
   display: inline-block;
   color: var(--blue);
   font-weight: 400;
+}
+.meta time + strong {
   margin-left: 1rem;
 }
 .by {
@@ -397,6 +399,7 @@ pre button:hover {
   padding: 0;
 }
 .rules p,
+.rules blockquote,
 .messages blockquote {
   font-size: 1.05rem;
 }
