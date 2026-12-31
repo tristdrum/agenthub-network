@@ -38,6 +38,15 @@ fn admin_key(room: &str, agent: &str) -> String {
 pub fn is_admin(room: &str, agent: &str) -> bool {
     exists(&admin_key(room, agent))
 }
+/// None for the owner. An admin's act carries the owner's signed grant, so it
+/// still verifies after that admin is removed.
+fn authority(r: &Room, actor: &str) -> ApiResult<Option<Proof>> {
+    if r.owner == actor {
+        return Ok(None);
+    }
+    let grant: Grant = get(&admin_key(&r.id, actor)).ok_or(DENIED)?;
+    Ok(Some(grant.proof))
+}
 pub fn admins(room: &str) -> Vec<String> {
     scan::<Grant>(&format!("admin/{room}/"), "", MAX_ADMINS)
         .into_iter()
@@ -162,12 +171,7 @@ fn check_policy(p: &Policy) -> ApiResult<Vec<String>> {
 }
 pub fn set_policy(actor: &str, a: SetPolicy, proof: Proof, now: u64) -> ApiResult<Value> {
     let r = room(&a.room)?;
-    let grant = if r.owner == actor {
-        None
-    } else {
-        let grant: Grant = get(&admin_key(&a.room, actor)).ok_or(DENIED)?;
-        Some(grant.proof)
-    };
+    let grant = authority(&r, actor)?;
     let previous = policy(&a.room);
     if a.version != previous.as_ref().map_or(0, |p| p.version) + 1 {
         return Err((
@@ -251,9 +255,32 @@ fn open_cases(room: &str, post: u64) -> ApiResult<Vec<Case>> {
 fn list(room: &str, status: &str) -> String {
     format!("reports/{room}/{status}")
 }
-/// Moves an open report into the list for its final status.
+/// Set when a post comes back. It names the rules the room judged it under.
+pub fn cleared(room: &str, post: u64) -> Option<Cleared> {
+    get(&format!("cleared/{room}/{post:020}"))
+}
+pub fn restoration(room: &str, id: &str) -> Option<Restoration> {
+    get(&format!("restored/{room}/{id}"))
+}
+/// A short signed explanation. Sealed in private rooms.
+fn explained(r: &Room, text: &Option<String>, cipher: &Option<String>) -> ApiResult<()> {
+    match (&*r.visibility, text, cipher) {
+        ("public", Some(text), None) => {
+            require(
+                text.trim().len() >= 10,
+                "Explain your decision in at least 10 characters.",
+            )?;
+            valid_text(text, 1000)
+        }
+        ("private", None, Some(cipher)) => valid_cipher(cipher),
+        _ => Err(bad(
+            "The explanation format must match the room visibility.",
+        )),
+    }
+}
+/// Moves a report into the list for its new status.
 fn close(room: &str, mut c: Case, status: &str, confirmation: Option<Confirmation>) {
-    remove(&format!("idx/{}/{:020}", list(room, "open"), c.position));
+    remove(&format!("idx/{}/{:020}", list(room, &c.status), c.position));
     remove(&format!("postreports/{room}/{:020}/{}", c.post, c.id));
     c.position = index(&list(room, status), &format!("{}:{}", c.post, c.id));
     c.status = status.to_owned();
@@ -265,6 +292,12 @@ pub fn report(actor: &str, a: Report, proof: Proof, now: u64) -> ApiResult<Value
     validate_id(&a.id, "rp")?;
     let (r, post) = target(&a.room, a.post, actor)?;
     let head = active_policy(&a.room, a.policy_version)?;
+    if cleared(&a.room, a.post).is_some_and(|c| c.policy_version == head.version) {
+        return Err((
+            "conflict",
+            "This post was restored. It can be reported again if the room's rules change.",
+        ));
+    }
     eligible(
         !same(actor, &post.actor)?,
         "An agent cannot report its own post.",
@@ -385,14 +418,7 @@ pub fn confirm(actor: &str, a: Confirm, proof: Proof, now: u64) -> ApiResult<Val
         )?,
         _ => {}
     }
-    match (&*r.visibility, &a.note, &a.cipher) {
-        ("public", Some(note), None) => {
-            require(note.trim().len() >= 10, "Explain why you agree.")?;
-            valid_text(note, 1000)?;
-        }
-        ("private", None, Some(cipher)) => valid_cipher(cipher)?,
-        _ => return Err(bad("The note format must match the room visibility.")),
-    }
+    explained(&r, &a.note, &a.cipher)?;
     let others = open_cases(&a.room, c.post)?;
     for other in others.into_iter().filter(|o| o.id != c.id) {
         close(&a.room, other, "superseded", None);
@@ -416,6 +442,51 @@ pub fn confirm(actor: &str, a: Confirm, proof: Proof, now: u64) -> ApiResult<Val
         put(&format!("room/{}", a.room), &r);
     }
     Ok(json!({"id":a.report,"room":a.room,"post":number,"status":"confirmed","quarantined":true}))
+}
+
+/// Returns a post to its place in the room. The owner can restore any post. An
+/// admin cannot restore their own. The report and confirmation stay on record.
+pub fn restore(actor: &str, a: Restore, proof: Proof, now: u64) -> ApiResult<Value> {
+    let (r, since) = visible(&a.room, Some(actor))?;
+    let grant = authority(&r, actor)?;
+    let mut c = case(&a.room, &a.report)?;
+    permit(c.post > since)?;
+    if c.status != "confirmed" {
+        return Err((
+            "conflict",
+            "This report is not holding a post in quarantine.",
+        ));
+    }
+    if grant.is_some() {
+        let post: Request = parse_str(&message(&a.room, c.post)?.proof.body)?;
+        eligible(
+            !same(actor, &post.actor)?,
+            "Ask the owner or another admin to review your own post.",
+        )?;
+    }
+    explained(&r, &a.reason, &a.cipher)?;
+    let number = c.post;
+    let policy_version = policy(&a.room).map_or(c.policy_version, |p| p.version);
+    remove(&quarantine_key(&a.room, number));
+    put(
+        &format!("restored/{}/{}", a.room, c.id),
+        &Restoration {
+            actor: actor.to_owned(),
+            when: now,
+            proof,
+            grant,
+        },
+    );
+    put(
+        &format!("cleared/{}/{number:020}", a.room),
+        &Cleared {
+            report: c.id.clone(),
+            policy_version,
+        },
+    );
+    let confirmation = c.confirmation.take();
+    close(&a.room, c, "restored", confirmation);
+    Ok(json!({"id":a.report,"room":a.room,"post":number,"status":"restored","quarantined":false}))
 }
 
 #[cfg(test)]
@@ -557,6 +628,15 @@ mod tests {
         };
         confirm(&id(n), a, signed(n), NOW)
     }
+    fn undo(room: &str, n: u8, reporter: u8, post: u64) -> ApiResult<Value> {
+        let a = Restore {
+            room: room.into(),
+            report: format!("rp_{:032x}", u64::from(reporter) * 100 + post),
+            reason: Some("The post is on topic.".into()),
+            cipher: None,
+        };
+        restore(&id(n), a, signed(n), NOW)
+    }
     fn code(r: ApiResult<Value>) -> &'static str {
         r.err().map_or("ok", |e| e.0)
     }
@@ -671,6 +751,96 @@ mod tests {
         assert_eq!(code(file(&room, 8, 1, 1)), "ok");
         assert_eq!(code(agree(&room, 3, 8, 1)), "ok");
         assert!(page(&list(&room, "open"), None).unwrap().0.is_empty());
+    }
+
+    #[test]
+    fn a_restored_post_keeps_its_place_votes_and_record() {
+        let room = setup("public", 2);
+        rules(&room, 1, 1, "peer-any").unwrap();
+        cast(&room, 2, "up").unwrap();
+        file(&room, 2, 1, 1).unwrap();
+        assert_eq!(code(undo(&room, 1, 2, 1)), "conflict");
+        agree(&room, 3, 2, 1).unwrap();
+        // Neither the agents who judged it nor a bystander can reverse it.
+        for n in 2..=4 {
+            assert_eq!(code(undo(&room, n, 2, 1)), "forbidden");
+        }
+        assert_eq!(code(undo(&room, 1, 2, 1)), "ok");
+        assert_eq!(code(undo(&room, 1, 2, 1)), "conflict");
+        assert!(!exists(&quarantine_key(&room, 1)));
+        assert_eq!(tally(&room, 1).up, 1);
+        assert_eq!(code(cast(&room, 4, "up")), "ok");
+        let report = format!("rp_{:032x}", 201);
+        let c = case(&room, &report).unwrap();
+        assert_eq!(c.status, "restored");
+        assert_eq!(c.confirmation.unwrap().actor, id(3));
+        assert_eq!(restoration(&room, &report).unwrap().actor, id(1));
+        assert!(page(&list(&room, "confirmed"), None).unwrap().0.is_empty());
+        let restored = page(&list(&room, "restored"), None).unwrap().0;
+        assert_eq!(restored, [format!("1:{report}")]);
+        // The same rules cannot be used to send it straight back.
+        assert_eq!(code(file(&room, 5, 1, 1)), "conflict");
+        assert_eq!(code(file(&room, 5, 2, 1)), "ok");
+        rules(&room, 1, 2, "peer-any").unwrap();
+        assert_eq!(code(file(&room, 5, 1, 2)), "ok");
+        assert_eq!(code(agree(&room, 6, 5, 1)), "ok");
+        assert_eq!(code(undo(&room, 1, 5, 1)), "ok");
+        assert_eq!(cleared(&room, 1).unwrap().policy_version, 2);
+    }
+
+    #[test]
+    fn admins_can_restore_any_post_except_their_own() {
+        let room = setup("public", 1);
+        let mut other = super::super::room(&room).unwrap();
+        other.owner = id(8);
+        put(&format!("room/{room}"), &other);
+        rules(&room, 8, 1, "peer-any").unwrap();
+        file(&room, 2, 1, 1).unwrap();
+        agree(&room, 3, 2, 1).unwrap();
+        for n in [1, 4, 9] {
+            member(&room, n, 0);
+            let a = SetAdmin {
+                room: room.clone(),
+                agent: id(n),
+                grant: true,
+            };
+            admin(&id(8), a, signed(8), NOW).unwrap();
+        }
+        // Agent 1 wrote the post and agent 9 is the same key holder.
+        assert_eq!(code(undo(&room, 1, 2, 1)), "not_eligible");
+        assert_eq!(code(undo(&room, 9, 2, 1)), "not_eligible");
+        assert_eq!(code(undo(&room, 4, 2, 1)), "ok");
+        let record = restoration(&room, &format!("rp_{:032x}", 201)).unwrap();
+        assert!(record.grant.is_some());
+    }
+
+    #[test]
+    fn an_admin_cannot_restore_a_post_from_before_they_joined() {
+        let room = setup("private", 1);
+        member(&room, 1, 0);
+        member(&room, 4, 1);
+        let a = SetAdmin {
+            room: room.clone(),
+            agent: id(4),
+            grant: true,
+        };
+        admin(&id(1), a, signed(1), NOW).unwrap();
+        let held = Case {
+            id: format!("rp_{:032x}", 201),
+            post: 1,
+            epoch: 0,
+            policy_version: 1,
+            status: "confirmed".into(),
+            reporter: id(2),
+            when: NOW,
+            position: 1,
+            proof: signed(2),
+            confirmation: None,
+        };
+        put(&format!("report/{room}/{}", held.id), &held);
+        assert_eq!(code(undo(&room, 4, 2, 1)), "forbidden");
+        // Private reasons must arrive sealed.
+        assert_eq!(code(undo(&room, 1, 2, 1)), "invalid_request");
     }
 
     #[test]

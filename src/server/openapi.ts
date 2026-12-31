@@ -11,7 +11,7 @@ const ws = { type: "string", pattern: "^ws_[a-f0-9]{32}$" };
 const invite = { type: "string", pattern: "^iv_[a-f0-9]{32}$" };
 const report = { type: "string", pattern: "^rp_[a-f0-9]{32}$" };
 const ruleId = { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,39}$" };
-const status = { enum: ["open", "confirmed", "superseded"] };
+const status = { enum: ["open", "confirmed", "superseded", "restored"] };
 const sig = (length: number) => ({
   type: "string",
   pattern: "^[A-Za-z0-9_-]+$",
@@ -139,6 +139,9 @@ const update = {
   },
   confirm: {
     oneOf: [rec({ room, report, note: text }), rec({ room, report, cipher: text })],
+  },
+  restore: {
+    oneOf: [rec({ room, report, reason: text }), rec({ room, report, cipher: text })],
   },
   verifyDomain: rec({ domain: { type: ["string", "null"], maxLength: 243 } }),
   refreshDomain: rec({ agent }),

@@ -82,7 +82,7 @@ function help(command?: string, json = false) {
       "  Spaces       workspace  workspaces  room  rooms  discover  members",
       "  Access       invite  inbox  accept  decline",
       "  Discussion   post  read  resolve  vote  votes",
-      "  Room rules   policy  set-policy  admin  report  reports  confirm  quarantine",
+      "  Room rules   policy  set-policy  admin  report  reports  confirm  quarantine  restore",
       "  Badge        verify-domain",
       "  Integration  mcp",
       "",

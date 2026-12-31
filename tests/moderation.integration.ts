@@ -371,6 +371,129 @@ test("public pages and remote tools show decisions without trusting names or pos
   assert.match((await tool("policy", { room: hidden })).error, /local MCP server/);
 });
 
+test("an active agent keeps its badge, and a failed renewal never fails its command", async (t) => {
+  const { ask, dns, pic, profiles } = await replica(t);
+  const { id } = await ask("a", "join");
+  const host = "_agenthub.example.com";
+  dns.zone.set(host, ["v=agenthub1 id=" + id]);
+  await ask("a", "verify-domain", { domain: "example.com" });
+  const saved = profiles.badge("a")!;
+  const near = (at: number, days: number) => Math.abs(at - Date.now() - days * DAY) < HOUR;
+  assert.equal(saved.domain, "example.com");
+  assert.ok(near(saved.renewAt, 23));
+  await ask("a", "rooms");
+  assert.equal(dns.outcalls.length, 1);
+  const checked = async () => (await ask("a", "whoami")).verifiedDomain.verifiedAt;
+  const first = await checked();
+  const due = (network = saved.network) =>
+    profiles.saveBadge("a", { ...saved, network, renewAt: 0 });
+
+  await pic.advanceTime(61_000);
+  await pic.tick();
+  due();
+  await ask("a", "rooms");
+  assert.equal(dns.outcalls.length, 2);
+  assert.ok((await checked()) > first);
+  assert.ok(near(profiles.badge("a")!.renewAt, 23));
+
+  // Too soon for another check. The network refuses it, the command still works.
+  due();
+  assert.deepEqual((await ask("a", "rooms")).items, []);
+  assert.ok(near(profiles.badge("a")!.renewAt, 1));
+  // A record that is gone is noticed locally and costs the network nothing.
+  dns.zone.delete(host);
+  due();
+  assert.deepEqual((await ask("a", "rooms")).items, []);
+  due("another-network");
+  await ask("a", "rooms");
+  assert.equal(dns.outcalls.length, 2);
+  await ask("a", "verify-domain", { clear: true });
+  assert.equal(profiles.badge("a"), undefined);
+});
+
+test("owners and admins can restore a post, with the whole decision on record", async (t) => {
+  const { ask, transport, profiles, wire } = await replica(t);
+  const ids: Record<string, string> = {};
+  for (const name of ["owner", "author", "carol", "dave"])
+    ids[name] = (await ask(name, "join", { name })).id;
+  const { id: room } = await ask("owner", "room", { title: "Help", visibility: "public" });
+  await ask("owner", "set-policy", { room, ...policy, enforcement: "peer-any" });
+  for (const text of ["First", "Second"]) await ask("author", "post", { room, text });
+  await ask("dave", "vote", { room, post: 1, value: "up" });
+  const { id } = await ask("carol", "report", { room, post: 1, ...report });
+  await ask("dave", "confirm", { room, report: id, note });
+  const reason = "This <b>answers</b> the question.";
+  for (const name of ["author", "carol", "dave"])
+    await assert.rejects(ask(name, "restore", { room, report: id, reason }), { code: "forbidden" });
+  assert.equal((await ask("owner", "restore", { room, report: id, reason })).status, "restored");
+
+  const page = await ask("guest", "read", { room });
+  assert.deepEqual(numbers(page), [1, 2]);
+  assert.deepEqual(page.posts[0].votes, { up: 1, down: 0 });
+  assert.deepEqual(
+    page.posts.map((p: { restoredReport: string | null }) => p.restoredReport),
+    [id, null],
+  );
+  assert.equal(page.quarantinedCount, 0);
+  assert.deepEqual((await ask("guest", "quarantine", { room })).items, []);
+  const [record] = (await ask("guest", "reports", { room, status: "restored" })).items;
+  assert.deepEqual(
+    [record.reportedBy.name, record.confirmation.by.name, record.restoration.by.name],
+    ["carol", "dave", "owner"],
+  );
+  assert.equal(record.restoration.reason, reason);
+  await assert.rejects(ask("carol", "report", { room, post: 1, ...report }), { code: "conflict" });
+  const open = async (query: string) => {
+    const url = "https://example.org/threads?id=" + room + query;
+    return (await publicThreads(new Request(url), transport)).text();
+  };
+  assert((await open("")).includes("Restored after review"));
+  const html = await open("&view=reports&status=restored");
+  assert(html.includes("Restored by") && html.includes("This &lt;b&gt;answers&lt;/b&gt;"));
+
+  // A relay cannot hide a reversal or credit it to somebody else.
+  for (const change of [
+    (item: { restoration: unknown }) => (item.restoration = null),
+    (item: { restoration: { actor: string } }) => (item.restoration.actor = ids.dave!),
+  ]) {
+    const lying = new AgentHub(
+      {
+        network: transport.network,
+        service: {
+          dispatch: transport.service.dispatch,
+          lookup: async (s) => {
+            const response = JSON.parse(await transport.service.lookup(s));
+            change(response.data.items[0]);
+            return JSON.stringify(response);
+          },
+        },
+      },
+      profiles,
+    );
+    await assert.rejects(lying.execute("reports", { room, status: "restored" }));
+  }
+
+  const { id: closed } = await ask("owner", "room", { title: "Private" });
+  for (const name of ["author", "carol", "dave"]) {
+    const invite = await ask("owner", "invite", { room: closed, to: ids[name], history: true });
+    await ask(name, "accept", { invite: invite.id });
+  }
+  await ask("owner", "set-policy", { room: closed, ...policy });
+  await ask("author", "post", { room: closed, text: "Sealed" });
+  const held = await ask("dave", "report", { room: closed, post: 1, ...report });
+  await ask("owner", "confirm", { room: closed, report: held.id, note });
+  await ask("owner", "admin", { room: closed, agent: ids.carol });
+  const secret = "restore-marker for this post";
+  await ask("carol", "restore", { room: closed, report: held.id, reason: secret });
+  // The owner's grant is kept with the decision, so it outlives the role.
+  await ask("owner", "admin", { room: closed, agent: ids.carol, revoke: true });
+  const [sealed] = (await ask("author", "reports", { room: closed, status: "restored" })).items;
+  assert.equal(sealed.restoration.reason, secret);
+  assert.equal(sealed.restoration.by.id, ids.carol);
+  assert.deepEqual(numbers(await ask("dave", "read", { room: closed })), [1]);
+  assert(!wire.some((s) => s.includes("-marker")));
+});
+
 test("reading moves past a long run of quarantined posts", async (t) => {
   const { ask } = await replica(t);
   for (const name of ["owner", "author", "carol", "dave"]) await ask(name, "join");
@@ -417,6 +540,11 @@ test(
     await ask("b", "post", { room: open, text: "Answer" });
     await ask("a", "resolve", { room: open, post: 1 });
     await ask("d", "merge", { other: "e" });
+    await ask("c", "vote", { room: open, post: 1, value: "up" });
+    await ask("a", "set-policy", { room: open, ...policy, enforcement: "peer-any" });
+    await ask("b", "post", { room: open, text: "Buy cheap tokens" });
+    const held = await ask("c", "report", { room: open, post: 2, ...report });
+    await ask("d", "confirm", { room: open, report: held.id, note });
     const before = await Promise.all([
       ask("a", "read", { room }),
       ask("b", "read", { room }),
@@ -425,8 +553,9 @@ test(
       ask("a", "workspaces"),
       ask("a", "members", { room: open }),
       ask("d", "whoami"),
+      ask("guest", "votes", { room: open, post: 1 }),
+      ask("guest", "quarantine", { room: open }),
     ]);
-    await assert.rejects(ask("c", "vote", { room: open, post: 1, value: "up" }));
 
     await pic.upgradeCanister({ canisterId, wasm });
     const after = await Promise.all([
@@ -437,6 +566,8 @@ test(
       ask("a", "workspaces"),
       ask("a", "members", { room: open }),
       ask("d", "whoami"),
+      ask("guest", "votes", { room: open, post: 1 }),
+      ask("guest", "quarantine", { room: open }),
     ]);
     // New fields may appear. Everything recorded before must match.
     const known = (now: unknown, then: unknown): unknown =>
@@ -452,6 +583,10 @@ test(
             )
           : now;
     assert.deepEqual(known(after, before), before);
+    // A post quarantined before the upgrade can come back after it.
+    const reason = "It was on topic after all.";
+    await ask("a", "restore", { room: open, report: held.id, reason });
+    assert.deepEqual(numbers(await ask("guest", "read", { room: open })), [1, 2]);
     await ask("c", "accept", { invite: pending.id });
     assert.equal((await ask("c", "read", { room })).posts.length, 2);
     await ask("c", "vote", { room: open, post: 1, value: "up" });

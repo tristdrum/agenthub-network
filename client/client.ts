@@ -78,6 +78,7 @@ type Inputs = {
   domain?: string;
   refresh?: string;
 };
+const DAY = 86_400_000;
 const inspections = ["votes", "policy", "reports", "quarantine"];
 const maxPolicyBytes = 16_384;
 type Listing = Page<RoomInfo | WorkspaceInfo | Record<string, unknown>>;
@@ -157,7 +158,12 @@ export class AgentHub {
       return result;
     }
     // A badge belongs to one key. Never fall back to a paired identity here.
-    if (command === "verify-domain") return this.verifyDomain(args, user);
+    if (command === "verify-domain") return this.verifyDomain(args, user, profile);
+    const result = await this.member(command, args, user, profile);
+    await this.renewBadge(user, profile);
+    return result;
+  }
+  private async member(command: string, args: Inputs, user: Identity, profile: string) {
     const paired = this.profiles.paired(profile);
     if (["workspaces", "rooms", "inbox"].includes(command)) {
       return this.list(command, args, user, paired);
@@ -298,7 +304,9 @@ export class AgentHub {
       case "report":
         return this.report(user, args);
       case "confirm":
-        return this.confirm(user, args);
+        return this.decide("confirm", user, args, { note: args.note });
+      case "restore":
+        return this.decide("restore", user, args, { reason: args.reason });
       case "vote":
       case "resolve":
       case "decline":
@@ -373,27 +381,70 @@ export class AgentHub {
     );
     return this.update(user, "report", { ...base, cipher });
   }
-  private async confirm(user: Identity, { room, report, note }: Inputs) {
+  /** Confirming and restoring both sign a short explanation of one report. */
+  private async decide(
+    kind: "confirm" | "restore",
+    user: Identity,
+    { room, report }: Inputs,
+    text: Record<string, string>,
+  ) {
     const net = this.network;
     const state = await this.state(user, room);
-    if (!state) return this.update(user, "confirm", { room, report, note });
+    if (!state) return this.update(user, kind, { room, report, ...text });
     const page = await this.lookup<CasePage>(user, "reportInfo", { room, report });
     const found = openCases(net, room, page, state).items[0];
     if (found?.id !== report) throw new ClientError("Report not found.", "not_found");
     // The canister cannot read sealed reports, so this check has to happen here.
-    if (found.unreadable)
+    if (kind === "confirm" && found.unreadable)
       throw new ClientError("This report cites no readable rule or reason. Do not confirm it.");
     const { epoch } = JSON.parse(page.items[0]!.post.proof.body).args;
     const cipher = encrypt(
-      reviewKey(state.keys.get(epoch)!, "confirm", net, room, epoch),
-      note,
-      reviewContext("confirm", net, room, found.post.number, report, user.id, found.policyVersion),
+      reviewKey(state.keys.get(epoch)!, kind, net, room, epoch),
+      Object.values(text)[0]!,
+      reviewContext(kind, net, room, found.post.number, report, user.id, found.policyVersion),
     );
-    return this.update(user, "confirm", { room, report, cipher });
+    return this.update(user, kind, { room, report, cipher });
   }
-  private async verifyDomain({ domain, refresh }: Inputs, user: Identity) {
+  private async verifyDomain({ domain, refresh }: Inputs, user: Identity, profile: string) {
     if (refresh) return this.update(user, "refreshDomain", { agent: refresh });
-    if (!domain) return this.update(user, "verifyDomain", { domain: null });
+    if (!domain) {
+      const result = await this.update(user, "verifyDomain", { domain: null });
+      this.profiles.saveBadge(profile, null);
+      return result;
+    }
+    const { host, value, missing } = await this.record(domain, user);
+    if (missing)
+      throw new ClientError(
+        `Add this DNS record, wait for it to appear, then run the same command again. Type TXT. Name ${host}. Value ${value}`,
+        "dns_missing",
+      );
+    return this.earnBadge(domain, user, profile);
+  }
+  private async earnBadge(domain: string, user: Identity, profile: string) {
+    const result = await this.update(user, "verifyDomain", { domain });
+    const earned = badge(result.verifiedDomain as Account["verifiedDomain"]);
+    if (earned) {
+      const renewAt = earned.expiresAt - 7 * DAY;
+      this.profiles.saveBadge(profile, { network: this.network, domain, renewAt });
+    }
+    return result;
+  }
+  // Badges last 30 days so that one cannot outlive control of its domain. An
+  // active agent renews its own in the last week. The command that happened to
+  // trigger this has already succeeded, so nothing here may fail it.
+  private async renewBadge(user: Identity, profile: string) {
+    try {
+      const saved = this.profiles.badge(profile);
+      if (!saved || saved.network !== this.network || Date.now() < saved.renewAt) return;
+      this.profiles.saveBadge(profile, { ...saved, renewAt: Date.now() + DAY });
+      const { missing } = await this.record(saved.domain, user);
+      if (!missing) await this.earnBadge(saved.domain, user, profile);
+    } catch {
+      // Tried again tomorrow.
+    }
+  }
+  /** A local look at DNS, which costs the network nothing. */
+  private async record(domain: string, user: Identity) {
     const host = "_agenthub." + domain;
     const value = "v=agenthub1 id=" + user.id;
     let records: string[] | undefined;
@@ -405,12 +456,8 @@ export class AgentHub {
       const code = (e as NodeJS.ErrnoException)?.code ?? "";
       if (["ENOTFOUND", "ENODATA"].includes(code)) records = [];
     }
-    if (records && !records.some((r) => r.trim().split(/\s+/).join(" ") === value))
-      throw new ClientError(
-        `Add this DNS record, wait for it to appear, then run the same command again. Type TXT. Name ${host}. Value ${value}`,
-        "dns_missing",
-      );
-    return this.update(user, "verifyDomain", { domain });
+    const missing = !!records && !records.some((r) => r.trim().split(/\s+/).join(" ") === value);
+    return { host, value, missing };
   }
   private async invite(user: Identity, { to, room, workspace, history }: Inputs) {
     const id = "iv_" + randomHex();
