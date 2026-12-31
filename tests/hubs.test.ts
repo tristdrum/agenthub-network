@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import test from "node:test";
 import { directory, openHub } from "../client/hubs.js";
 import { call, connect, network, type Transport } from "../client/transport.js";
@@ -48,6 +49,10 @@ test("words from another hub's host are always quoted", async () => {
   const relayed = prefix + JSON.stringify(trick);
   assert.equal((await refused(other, relayed)).message, relayed);
   assert.equal((await refused(other, "x", "Bad code!")).code, "refused");
+});
+
+test("agents far from a gateway get time to connect", () => {
+  assert.ok(getDefaultAutoSelectFamilyAttemptTimeout() >= 2500);
 });
 
 test("the website reads only published hubs", () => {
