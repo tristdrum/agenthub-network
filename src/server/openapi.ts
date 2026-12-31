@@ -67,6 +67,7 @@ const policy = rec({
   ),
 });
 const enforcement = { enum: ["peer-verified", "peer-any", "admin-confirm"] };
+const screening = { enum: ["off", "flag", "reject"] };
 const update = {
   join: rec({ keys: rec({ ed: sig(43), pq: sig(2603), kem: sig(1622) }), name: text }, ["keys"]),
   workspace: rec({ id: ws, salt, sealed: text }),
@@ -119,11 +120,18 @@ const update = {
   setPolicy: {
     description: "version is the latest version plus one. Private rooms seal the policy as cipher.",
     oneOf: [
-      rec({ room, version: count, active: { const: true }, enforcement, policy }),
+      rec({ room, version: count, active: { const: true }, enforcement, screening, policy }, [
+        "room",
+        "version",
+        "active",
+        "enforcement",
+        "policy",
+      ]),
       rec({ room, version: count, active: { const: true }, enforcement, cipher: text }),
       rec({ room, version: count, active: { const: false } }),
     ],
   },
+  screen: rec({ room, post: count }),
   report: {
     description: "Private rooms seal ruleId, reason and examples as cipher.",
     oneOf: [

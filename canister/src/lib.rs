@@ -1,6 +1,7 @@
 mod auth;
 mod domain;
 mod hub;
+mod llm;
 mod lookup;
 mod model;
 mod moderate;
@@ -32,29 +33,37 @@ fn admit(input: &str, network: &str, now: u64) -> ApiResult<(Proof, Request)> {
     hub::admit(&req.actor, now)?;
     Ok((proof, req))
 }
-async fn write(input: &str, network: &str, now: u64) -> ApiResult<Value> {
+async fn write(input: &str, network: &str, now: u64) -> Result<Value, WireError> {
     let (proof, req) = admit(input, network, now)?;
     let result = perform(&req, proof, now).await;
     hub::charge(input.len(), now);
     result
 }
-// Only a domain check reaches the await. Every other update finishes in one
-// message, so a trap rolls the whole operation back.
-async fn perform(req: &Request, proof: Proof, now: u64) -> ApiResult<Value> {
+// Only domain checks and LLM screening reach an await. Every other update
+// finishes in one message, so a trap rolls the whole operation back.
+async fn perform(req: &Request, proof: Proof, now: u64) -> Result<Value, WireError> {
     let id = receipt_key(&req.actor, &req.nonce);
     let hash = digest(proof.body.as_bytes());
     if let Some((prev, result)) = get::<(String, Value)>(&id) {
         if prev == hash {
             return Ok(result);
         }
-        return Err(("conflict", "Use a new nonce for a different request."));
+        return Err(("conflict", "Use a new nonce for a different request.").into());
     }
-    let result = match domain::plan(req, now)? {
-        Some(check) => {
-            hub::spend(check.cost(), now);
-            check.run().await?
-        }
-        None => mutate::mutate(req, proof, now)?,
+    let result = match req.op.as_str() {
+        "verifyDomain" | "refreshDomain" => match domain::plan(req, now)? {
+            Some(check) => {
+                hub::spend(check.cost(), now);
+                check.run().await?
+            }
+            None => mutate::mutate(req, proof, now)?,
+        },
+        "post" => match llm::plan_post(req, proof, now)? {
+            llm::PostAction::Screen(plan) => plan.run().await?,
+            llm::PostAction::Direct(proof) => mutate::mutate(req, proof, now)?,
+        },
+        "screen" => llm::plan_screen(req, now)?.run().await?,
+        _ => mutate::mutate(req, proof, now)?,
     };
     remember(&id, req.at, &hash, &result, now);
     Ok(result)
@@ -65,10 +74,10 @@ fn clock() -> (String, u64) {
         ic_cdk::api::time() / 1_000_000,
     )
 }
-fn reply(result: ApiResult<Value>) -> String {
+fn reply(result: Result<Value, WireError>) -> String {
     match result {
         Ok(data) => json!({"ok":true,"data":data}),
-        Err((code, message)) => json!({"ok":false,"code":code,"message":message}),
+        Err(WireError(code, message)) => json!({"ok":false,"code":code,"message":message}),
     }
     .to_string()
 }
@@ -102,7 +111,7 @@ fn inspect() {
 #[ic_cdk::query]
 fn lookup(input: String) -> String {
     let (network, now) = clock();
-    reply(read(&input, &network, now))
+    reply(read(&input, &network, now).map_err(WireError::from))
 }
 
 #[ic_cdk::update]
@@ -115,12 +124,15 @@ async fn dispatch(input: String) -> String {
 #[ic_cdk::update]
 fn configure(input: String) -> String {
     if !ic_cdk::api::is_controller(&ic_cdk::api::msg_caller()) {
-        return reply(Err(DENIED));
+        return reply(Err(DENIED.into()));
     }
-    reply(match serde_json::from_str(&input) {
-        Ok(settings) => hub::configure(settings),
-        Err(_) => Err(bad("Check the hub settings against the guide.")),
-    })
+    reply(
+        match serde_json::from_str(&input) {
+            Ok(settings) => hub::configure(settings),
+            Err(_) => Err(bad("Check the hub settings against the guide.")),
+        }
+        .map_err(WireError::from),
+    )
 }
 
 // Called by the subnet while it agrees on a DNS answer. Holds no state.

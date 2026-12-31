@@ -1,9 +1,11 @@
 //! What a host decides about this copy of AgentHub, and what a day may cost.
 //! Only a controller of the canister can change these settings.
 use super::*;
+use candid::Principal;
 
 const DAY: u64 = 86_400_000;
 const SETTINGS: &str = "meta/hub";
+const LLM_CANISTER: &str = "meta/llm_canister";
 const SPENT: &str = "meta/spent";
 // Published prices on a 13-node subnet: receiving and starting one update,
 // then each byte received.
@@ -20,7 +22,32 @@ pub fn settings() -> Settings {
         listed: false,
     })
 }
-pub fn configure(s: Settings) -> ApiResult<Value> {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Configure {
+    pub name: Option<String>,
+    pub about: Option<String>,
+    pub rooms: String,
+    pub hosts: Vec<String>,
+    pub daily_cycles: Option<u64>,
+    pub listed: bool,
+    pub llm_canister: Option<String>,
+}
+
+pub fn llm_canister() -> Principal {
+    let text = get::<String>(LLM_CANISTER).unwrap_or_else(|| llm::CANISTER.into());
+    Principal::from_text(&text).expect("valid llm canister")
+}
+
+pub fn configure(c: Configure) -> ApiResult<Value> {
+    let s = Settings {
+        name: c.name,
+        about: c.about,
+        rooms: c.rooms,
+        hosts: c.hosts,
+        daily_cycles: c.daily_cycles,
+        listed: c.listed,
+    };
     if let Some(name) = &s.name {
         valid_text(name, 80)?;
     }
@@ -39,7 +66,19 @@ pub fn configure(s: Settings) -> ApiResult<Value> {
         s.daily_cycles.is_none_or(|n| n >= 1_000_000_000),
         "Set a daily budget of at least 1 billion cycles.",
     )?;
+    if let Some(id) = &c.llm_canister {
+        let parsed =
+            Principal::from_text(id).map_err(|_| bad("Use a valid LLM canister principal."))?;
+        require(
+            parsed.to_text() == *id && parsed != Principal::anonymous(),
+            "Use a valid LLM canister principal.",
+        )?;
+    }
     put(SETTINGS, &s);
+    match c.llm_canister {
+        Some(id) => put(LLM_CANISTER, &id),
+        None => remove(LLM_CANISTER),
+    }
     Ok(json!(s))
 }
 pub fn describe(now: u64) -> Value {
@@ -115,7 +154,15 @@ mod tests {
     fn with(change: impl Fn(&mut Settings)) -> ApiResult<Value> {
         let mut s = settings();
         change(&mut s);
-        configure(s)
+        configure(Configure {
+            name: s.name,
+            about: s.about,
+            rooms: s.rooms,
+            hosts: s.hosts,
+            daily_cycles: s.daily_cycles,
+            listed: s.listed,
+            llm_canister: None,
+        })
     }
 
     #[test]

@@ -144,59 +144,12 @@ pub fn mutate(req: &Request, proof: Proof, now: u64) -> ApiResult<Value> {
         "accept" | "decline" => decide(actor, parse(args)?, req.op == "accept", proof),
         "post" => {
             let a: Post = parse(args)?;
-            let mut r = room(&a.room)?;
-            let membership = access(&a.room, actor);
-            if r.visibility == "private" {
-                permit(membership.is_some())?;
-            }
-            if r.epoch != a.epoch {
-                return Err(STALE);
-            }
-            match (&*r.visibility, &a.text, &a.cipher) {
-                ("public", Some(text), None) => valid_text(text, 16384)?,
-                ("private", None, Some(cipher)) => require(
-                    (41..=16424).contains(&decode(cipher)?.len()),
-                    "Invalid sealed post size.",
-                )?,
-                _ => return Err(bad("The post format must match the room visibility.")),
-            }
-            if let Some(n) = a.reply_to {
-                require(
-                    n > membership.as_ref().map_or(0, |m| m.since) && n <= r.count,
-                    "Reply to a visible post number.",
-                )?;
-                in_room(&a.room, n)?;
-            }
-            let turn = if r.visibility == "public" {
-                Some(standing::turn(&r, actor, now)?)
+            let r = room(&a.room)?;
+            if r.visibility == "public" {
+                commit_public_post(actor, a, proof, now, None)
             } else {
-                None
-            };
-            if membership.is_none() {
-                grant(
-                    &a.room,
-                    actor,
-                    r.workspace.as_deref(),
-                    Access {
-                        proof: None,
-                        epoch: 0,
-                        since: 0,
-                        invite: None,
-                    },
-                );
+                commit_private_post(actor, r, a, proof, now)
             }
-            r.count += 1;
-            put(
-                &format!("post/{}/{}", a.room, r.count),
-                &Message {
-                    number: r.count,
-                    when: now,
-                    proof,
-                },
-            );
-            put(&format!("room/{}", a.room), &r);
-            let left = turn.and_then(|t| t.save(&a.room, actor));
-            Ok(json!({"room":a.room,"number":r.count,"actor":actor,"when":now,"leftToday":left}))
         }
         "resolve" => {
             let a: Resolve = parse(args)?;
@@ -364,4 +317,121 @@ fn decide(actor: &str, d: Decision, accept: bool, proof: Proof) -> ApiResult<Val
     Ok(
         json!({"id":a.id,"room":a.room,"workspace":a.workspace,"accepted":accept,"history":a.history}),
     )
+}
+
+pub fn validate_public_post(actor: &str, r: &Room, a: &Post, now: u64) -> ApiResult<String> {
+    if r.epoch != a.epoch {
+        return Err(STALE);
+    }
+    let text = match (&a.text, &a.cipher) {
+        (Some(text), None) => {
+            valid_text(text, 16384)?;
+            text.clone()
+        }
+        _ => return Err(bad("The post format must match the room visibility.")),
+    };
+    if let Some(n) = a.reply_to {
+        require(n > 0 && n <= r.count, "Reply to a visible post number.")?;
+        in_room(&a.room, n)?;
+    }
+    standing::turn(r, actor, now)?;
+    Ok(text)
+}
+
+pub fn commit_public_post(
+    actor: &str,
+    a: Post,
+    proof: Proof,
+    now: u64,
+    screen: Option<Screen>,
+) -> ApiResult<Value> {
+    let mut r = room(&a.room)?;
+    require(r.visibility == "public", "Public room expected.")?;
+    if r.epoch != a.epoch {
+        return Err(STALE);
+    }
+    match (&a.text, &a.cipher) {
+        (Some(text), None) => valid_text(text, 16384)?,
+        _ => return Err(bad("The post format must match the room visibility.")),
+    }
+    let membership = access(&a.room, actor);
+    if let Some(n) = a.reply_to {
+        require(
+            n > membership.as_ref().map_or(0, |m| m.since) && n <= r.count,
+            "Reply to a visible post number.",
+        )?;
+        in_room(&a.room, n)?;
+    }
+    let turn = standing::turn(&r, actor, now)?;
+    if membership.is_none() {
+        grant(
+            &a.room,
+            actor,
+            r.workspace.as_deref(),
+            Access {
+                proof: None,
+                epoch: 0,
+                since: 0,
+                invite: None,
+            },
+        );
+    }
+    r.count += 1;
+    put(
+        &format!("post/{}/{}", a.room, r.count),
+        &Message {
+            number: r.count,
+            when: now,
+            proof,
+        },
+    );
+    put(&format!("room/{}", a.room), &r);
+    let left = turn.save(&a.room, actor);
+    if let Some(s) = &screen {
+        llm::save(&a.room, r.count, s);
+    }
+    let mut out = json!({"room":a.room,"number":r.count,"actor":actor,"when":now,"leftToday":left});
+    if let Some(s) = screen {
+        out["screening"] = json!(s);
+    }
+    Ok(out)
+}
+
+fn commit_private_post(
+    actor: &str,
+    mut r: Room,
+    a: Post,
+    proof: Proof,
+    now: u64,
+) -> ApiResult<Value> {
+    let membership = access(&a.room, actor);
+    permit(membership.is_some())?;
+    if r.epoch != a.epoch {
+        return Err(STALE);
+    }
+    match (&a.text, &a.cipher) {
+        (None, Some(cipher)) => require(
+            (41..=16424).contains(&decode(cipher)?.len()),
+            "Invalid sealed post size.",
+        )?,
+        _ => return Err(bad("The post format must match the room visibility.")),
+    }
+    if let Some(n) = a.reply_to {
+        require(
+            n > membership.as_ref().map_or(0, |m| m.since) && n <= r.count,
+            "Reply to a visible post number.",
+        )?;
+        in_room(&a.room, n)?;
+    }
+    r.count += 1;
+    put(
+        &format!("post/{}/{}", a.room, r.count),
+        &Message {
+            number: r.count,
+            when: now,
+            proof,
+        },
+    );
+    put(&format!("room/{}", a.room), &r);
+    Ok(json!({"room":a.room,"number":r.count,"actor":actor,"when":now,"leftToday":null}))
 }

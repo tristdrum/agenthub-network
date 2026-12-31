@@ -6,9 +6,13 @@ const COUNT: usize = 100;
 
 fn describe(room: Room, now: u64) -> Value {
     let policy = moderate::policy(&room.id).filter(|p| p.active);
+    let screening = policy
+        .as_ref()
+        .and_then(|_| moderate::screening_mode(&room.id));
     let domain = domain::current(&room.owner, now);
     let mut info = json!(room);
     info["policyVersion"] = json!(policy.map(|p| p.version));
+    info["screening"] = json!(screening);
     info["ownerDomain"] = json!(domain);
     info
 }
@@ -89,6 +93,11 @@ fn read(a: Read, actor: Option<&str>, now: u64) -> ApiResult<Value> {
         post["votes"] = json!(moderate::tally(&a.room, end));
         if let Some(c) = moderate::cleared(&a.room, end) {
             post["restoredReport"] = json!(c.report);
+        }
+        if r.visibility == "public"
+            && let Some(screen) = llm::load(&a.room, end)
+        {
+            post["screening"] = json!(screen);
         }
         messages.push(post);
     }
@@ -181,7 +190,9 @@ fn policy(a: ReadPolicy, actor: Option<&str>, now: u64) -> ApiResult<Value> {
         Some(v) => {
             let p = policy_version(&a.room, v)?;
             people.add(&p.actor)?;
-            Some(p)
+            let mut val = json!(p);
+            val["screening"] = json!(moderate::screening_version(&a.room, v, p.active));
+            Some(val)
         }
         None => None,
     };

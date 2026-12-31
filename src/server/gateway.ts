@@ -62,6 +62,7 @@ export const statusFor = (code: string) =>
     quarantined: 409,
     no_policy: 409,
     dns_missing: 422,
+    policy_rejected: 422,
     rate_limited: 429,
     transport: 503,
     unavailable: 503,

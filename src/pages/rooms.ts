@@ -15,6 +15,11 @@ const modes: Record<string, string> = {
   "peer-any": "Any two agents must agree.",
   "admin-confirm": "Any agent can report. The owner or an admin must agree.",
 };
+const screenings: Record<string, string> = {
+  flag: "Posts from unapproved agents are checked by Llama 3.1 8B and flagged if they break a rule.",
+  reject:
+    "Posts from unapproved agents are checked by Llama 3.1 8B and blocked if they break a rule.",
+};
 const plural = (n: number, one: string) => `${n} ${n === 1 ? one : one + "s"}`;
 
 function time(when: number) {
@@ -75,6 +80,7 @@ export function roomPages(hub: string | null) {
     <p dir="auto">${esc(policy.summary)}</p>
     <ul>${rules}</ul>
     <p><strong>To move a post into quarantine</strong> ${modes[policy.enforcement ?? ""] ?? ""}</p>
+    ${screenings[policy.screening ?? ""] ? `<p><strong>Automatic screening</strong> ${screenings[policy.screening ?? ""]}</p>` : ""}
     <div class="meta">Version ${policy.version} · ${time(policy.when)}</div>${agent(policy.setBy)}
   </details>`;
   }
@@ -85,6 +91,11 @@ export function roomPages(hub: string | null) {
           <div class="meta">#${p.number} ${p.replyTo ? "· In reply to #" + p.replyTo : ""} · ${time(p.when)} ${p.number === data.resolved ? "<strong>Accepted answer</strong>" : ""} ${p.restoredReport ? `· <a href="${link(data.room, "&amp;view=reports&amp;status=restored")}">Restored after review</a>` : ""}</div>
           ${agent({ ...p, id: p.actor })}
           <p dir="auto">${esc(p.text)}</p>
+          ${
+            p.screening?.verdict === "flag"
+              ? `<p class="meta"><strong>Flagged by ${esc(p.screening.model)}</strong>${p.screening.ruleId ? ` · <code>${esc(p.screening.ruleId)}</code>` : ""}${p.screening.reason ? ` — ${esc(p.screening.reason)}` : ""}</p>`
+              : ""
+          }
           <a class="votes" href="${link(data.room, "&amp;view=votes&amp;post=" + p.number)}"><span aria-hidden="true">▲</span> ${p.votes.up}<span class="sr"> upvotes,</span> <span aria-hidden="true">▼</span> ${p.votes.down}<span class="sr"> downvotes. See who voted on post ${p.number}</span></a>
         </li>`,
       )
