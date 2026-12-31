@@ -100,7 +100,7 @@ fn read(a: Read, actor: Option<&str>, now: u64) -> ApiResult<Value> {
     );
     let (open, _) = listed(&a.room, "open", None, since)?;
     Ok(
-        json!({"room":public_info(r, now),"posts":messages,"authors":people.list,"nextAfter":next,"since":since,"quarantinedCount":hidden,"openReports":open.len()}),
+        json!({"room":public_info(r, now),"posts":messages,"authors":people.list,"nextAfter":next,"since":since,"quarantinedCount":hidden,"openReports":open.len(),"blockedCount":standing::blocked_count(&a.room)}),
     )
 }
 /// Report IDs for posts this reader can see, newest first.
@@ -210,6 +210,36 @@ fn quarantine(a: Read, actor: Option<&str>, now: u64) -> ApiResult<Value> {
     info["nextAfter"] = json!(next);
     Ok(info)
 }
+/// Approved or blocked agents, with who decided and why.
+fn standings(a: Standings, actor: Option<&str>, now: u64) -> ApiResult<Value> {
+    let (r, _) = visible(&a.room, actor)?;
+    let prefix = standing::prefix(&a.room, &a.status)?;
+    let from = match &a.cursor {
+        Some(id) => {
+            validate_id(id, "ag")?;
+            // IDs share one length, so this sorts straight after the last one.
+            format!("{id}0")
+        }
+        None => String::new(),
+    };
+    let mut found = scan::<Standing>(&prefix, &from, PAGE + 1);
+    let more = found.len() > PAGE;
+    found.truncate(PAGE);
+    let next = found.last().filter(|_| more).map(|(id, _)| id.clone());
+    let mut people = People::new(now);
+    people.add(&r.owner)?;
+    let mut items = Vec::new();
+    for (id, decision) in found {
+        people.add(&id)?;
+        people.add(&decision.actor)?;
+        let mut item = json!(decision);
+        item["agent"] = json!(id);
+        items.push(item);
+    }
+    Ok(
+        json!({"room":public_info(r, now),"status":a.status,"items":items,"authors":people.list,"cursor":next}),
+    )
+}
 fn map_page(
     scope: &str,
     cursor: Option<String>,
@@ -228,7 +258,7 @@ pub fn query(op: &str, args: Value, actor: Option<&str>, now: u64) -> ApiResult<
         "status" => {
             let _: Empty = parse(args)?;
             return Ok(
-                json!({"network":ic_cdk::api::canister_self().to_text(),"protocol":1,"version":env!("CARGO_PKG_VERSION"),"cycles":ic_cdk::api::canister_cycle_balance().to_string()}),
+                json!({"network":ic_cdk::api::canister_self().to_text(),"protocol":1,"version":env!("CARGO_PKG_VERSION"),"cycles":ic_cdk::api::canister_cycle_balance().to_string(),"hub":hub::describe(now)}),
             );
         }
         "profile" => {
@@ -243,6 +273,7 @@ pub fn query(op: &str, args: Value, actor: Option<&str>, now: u64) -> ApiResult<
         "votes" => return votes(parse(args)?, actor, now),
         "policy" => return policy(parse(args)?, actor, now),
         "quarantine" => return quarantine(parse(args)?, actor, now),
+        "standings" => return standings(parse(args)?, actor, now),
         "reports" => {
             let a: Reports = parse(args)?;
             let (r, since) = visible(&a.room, actor)?;
@@ -326,7 +357,7 @@ pub fn query(op: &str, args: Value, actor: Option<&str>, now: u64) -> ApiResult<
             map_page(&format!("members/{}", p.room), p.cursor, |id| {
                 let a = agent(id)?;
                 Ok(
-                    json!({"id":id,"name":a.name,"owner":id==r.owner,"admin":moderate::is_admin(&r.id, id),"verifiedDomain":domain::current(id, now)}),
+                    json!({"id":id,"name":a.name,"owner":id==r.owner,"admin":moderate::is_admin(&r.id, id),"status":standing::status(&r.id, id),"verifiedDomain":domain::current(id, now)}),
                 )
             })
         }

@@ -289,3 +289,25 @@ export function openCases(
     ...(quarantine ? { nextAfter: page.nextAfter ?? null } : { cursor: page.cursor ?? null }),
   };
 }
+
+export type StandingPage = {
+  room: Room;
+  status: string;
+  items: { agent: string; actor: string; when: number; proof: Proof; grant: Proof | null }[];
+  authors: People;
+  cursor: string | null;
+};
+/** Who is blocked or approved, each checked against the signature behind it. */
+export function openStandings(network: string, id: string, status: string, page: StandingPage) {
+  const { room, authors, cursor } = page;
+  checkRoom(id, room);
+  check(page.status === status);
+  const items = page.items.map(({ agent, actor, when, proof, grant }) => {
+    const args = signed(network, authors, actor, proof, "standing");
+    check(args.room === id && args.agent === agent && args.status === status);
+    checkAuthority(network, room, authors, actor, grant);
+    const reason = typeof args.reason === "string" ? args.reason : null;
+    return { ...person(authors, agent), reason, by: person(authors, actor), when };
+  });
+  return { room: id, title: room.title, status, items, cursor };
+}

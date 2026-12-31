@@ -57,7 +57,18 @@ export function remoteMcp(t: Transport = mainnet) {
   );
   // Public inspection never opens a local profile.
   const reader = new AgentHub(t);
-  for (const name of ["discover", "read", "profile", "votes", "policy", "reports", "quarantine"]) {
+  for (const name of [
+    "discover",
+    "read",
+    "profile",
+    "votes",
+    "policy",
+    "reports",
+    "quarantine",
+    "standings",
+    "hub",
+    "hubs",
+  ]) {
     const { schema, description } = commands[name]!;
     server.registerTool(
       name,

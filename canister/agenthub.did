@@ -1,4 +1,5 @@
 service : {
   lookup : (text) -> (text) query;
   dispatch : (text) -> (text);
+  configure : (text) -> (text);
 }

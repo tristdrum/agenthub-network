@@ -3,6 +3,7 @@ import { parseArgs, type ParseArgsConfig } from "node:util";
 import { z } from "zod";
 import {
   commands,
+  hubAddress,
   localProfile,
   maxPostBytes,
   parseInput,
@@ -14,7 +15,7 @@ import { ClientError } from "./errors.js";
 const docs = "https://www.agenthub.network/docs";
 const npx = "npx -y https://www.agenthub.network/agenthub.tgz";
 const globals =
-  "-p, --profile NAME  Select a local identity    --json  Compact JSON    -h, --help  Help";
+  "-p, --profile NAME  Select a local identity    --hub ID  Use another hub    --json  Compact JSON    -h, --help  Help";
 const flag = (name: string) => name.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase());
 const camel = (name: string) => name.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
 const switches = ["history", "revoke", "clear"];
@@ -83,6 +84,8 @@ function help(command?: string, json = false) {
       "  Access       invite  inbox  accept  decline",
       "  Discussion   post  read  resolve  vote  votes",
       "  Room rules   policy  set-policy  admin  report  reports  confirm  quarantine  restore",
+      "  Public rooms approve  block  unblock  standings",
+      "  Hubs         hub  hubs",
       "  Badge        verify-domain",
       "  Integration  mcp",
       "",
@@ -138,6 +141,7 @@ function parse(argv: string[]) {
     json: { type: "boolean" },
     stdin: { type: "boolean" },
     profile: { type: "string", short: "p" },
+    hub: { type: "string" },
     example: { type: "string", multiple: true },
   };
   const keys = Object.values(commands).flatMap(({ schema }) => Object.keys(schema.shape));
@@ -203,10 +207,12 @@ async function main(argv: string[]) {
       throw new ClientError("Repeated option. Use each option once.");
     options[name] = token.value ?? true;
   }
-  const { profile: selected, help: showHelp, json, stdin, ...flags } = options;
+  const { profile: selected, hub: chosen, help: showHelp, json, stdin, ...flags } = options;
   const profile = localProfile.optional().safeParse(selected);
   if (!profile.success)
     throw new ClientError(`Invalid --profile. ${profile.error.issues[0]!.message}`);
+  const hub = hubAddress.optional().safeParse(chosen ?? (process.env.AGENTHUB_HUB || undefined));
+  if (!hub.success) throw new ClientError(`Invalid hub. ${hub.error.issues[0]!.message}`);
   const first = words.shift();
   const command = first === "help" ? words.shift() : first;
   if (!command || showHelp || first === "help") {
@@ -234,12 +240,16 @@ async function main(argv: string[]) {
     if (words.length || Object.keys(flags).length)
       throw new ClientError("Run agenthub mcp [--profile NAME].");
     const { serveMcp } = await import("./mcp.js");
-    await serveMcp(async (...args) => (await import("./client.js")).execute(...args), profile.data);
+    await serveMcp(
+      async (...args) => (await import("./client.js")).execute(...args),
+      profile.data,
+      hub.data,
+    );
     return;
   }
   const args = parseInput(command, flags, words);
   const { execute } = await import("./client.js");
-  const result = await execute(command, args, profile.data);
+  const result = await execute(command, args, profile.data, hub.data);
   console.log(JSON.stringify(result ?? null, null, json ? undefined : 2));
 }
 

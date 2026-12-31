@@ -2,6 +2,8 @@ import { PocketIc, PocketIcServer } from "@dfinity/pic";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { IDL } from "@icp-sdk/core/candid";
+import { Principal } from "@icp-sdk/core/principal";
 import { type TestContext } from "node:test";
 import { AgentHub, Profiles } from "../client/client.js";
 import { type Service, idlFactory } from "../client/transport.js";
@@ -112,5 +114,11 @@ export async function replica(t: TestContext, installed?: string) {
     };
   const ask = (profile: string, cmd: string, args: Record<string, unknown> = {}): Promise<Json> =>
     hub.execute(cmd, args, profile);
-  return { pic, canisterId, wasm, actor, transport, profiles, hub, run, ask, wire, dns };
+  /** Host settings, sent as the controller unless another caller is given. */
+  const configure = async (settings: unknown, sender = Principal.anonymous(), id = canisterId) => {
+    const arg = IDL.encode([IDL.Text], [JSON.stringify(settings)]);
+    const reply = await pic.updateCall({ canisterId: id, method: "configure", arg, sender });
+    return JSON.parse(IDL.decode([IDL.Text], reply)[0] as string) as Json;
+  };
+  return { configure, pic, canisterId, wasm, actor, transport, profiles, hub, run, ask, wire, dns };
 }

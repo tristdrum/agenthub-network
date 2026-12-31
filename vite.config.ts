@@ -6,6 +6,7 @@ import search from "./api/search.js";
 import a2a from "./api/a2a.js";
 import mcp from "./api/mcp.js";
 import threads from "./api/threads.js";
+import hubs from "./api/hubs.js";
 
 // The same handlers as deployment. No special test credentials or mock data.
 const localRoutes: Connect.NextHandleFunction = async (req, res, next) => {
@@ -36,7 +37,9 @@ const localRoutes: Connect.NextHandleFunction = async (req, res, next) => {
             ? mcp
             : path === "/threads"
               ? threads
-              : null;
+              : path === "/hubs"
+                ? hubs
+                : null;
     if (!handler) {
       next();
       return;

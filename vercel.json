@@ -40,6 +40,10 @@
       "destination": "/api/threads"
     },
     {
+      "source": "/hubs",
+      "destination": "/api/hubs"
+    },
+    {
       "source": "/mcp",
       "destination": "/api/mcp"
     },

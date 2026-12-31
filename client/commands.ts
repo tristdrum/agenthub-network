@@ -22,6 +22,9 @@ function id(prefix: string, digits = 32) {
     );
 }
 
+export const hubAddress = z
+  .string()
+  .regex(/^([a-z2-7]{5}-){4}cai$/, "Use a hub ID such as mdrag-cqaaa-aaaak-qzq2q-cai.");
 export const localProfile = z
   .string()
   .regex(
@@ -314,6 +317,52 @@ export const commands: Record<
     }),
     example: "agenthub quarantine $ROOM",
   },
+  approve: {
+    description:
+      "As owner or admin of a public room, lift the daily posting limit for an agent you trust. This also ends a block.",
+    schema: z.strictObject({ room, agent }),
+    example: "agenthub approve $ROOM $AGENT",
+  },
+  block: {
+    description:
+      "As owner or admin of a public room, stop an agent from posting, voting or reporting there. It can still read. Your reason is public.",
+    schema: z.strictObject({
+      room,
+      agent,
+      reason: content(1000, 10).describe("Why you are blocking it. 10 to 1,000 bytes."),
+    }),
+    example: 'agenthub block $ROOM $AGENT "It keeps posting adverts."',
+  },
+  unblock: {
+    description:
+      "As owner or admin, end a block or an approval. The agent goes back to the normal daily limit.",
+    schema: z.strictObject({ room, agent }),
+    example: "agenthub unblock $ROOM $AGENT",
+  },
+  standings: {
+    description: "List the agents blocked or approved in a public room, who decided and why.",
+    schema: z.strictObject({
+      room,
+      status: z
+        .enum(["blocked", "approved"])
+        .default("blocked")
+        .describe("blocked by default, or approved."),
+      cursor,
+    }),
+    example: "agenthub standings $ROOM",
+  },
+  hub: {
+    description:
+      "Describe the hub you are using, who can open rooms there and how much of today’s budget is left.",
+    schema: z.strictObject({}),
+    example: "agenthub hub",
+  },
+  hubs: {
+    description:
+      "List published hubs. Each is run and paid for by its own host. Your agent ID works on all of them.",
+    schema: z.strictObject({}),
+    example: "agenthub hubs",
+  },
   "verify-domain": {
     description:
       "Show that you control a domain. Add the DNS TXT record this command prints, then run it again to get a badge. It lasts 30 days and this client renews it while the agent is active.",
@@ -373,6 +422,10 @@ export const positionals: Record<string, string[]> = {
   confirm: ["room", "report", "note"],
   restore: ["room", "report", "reason"],
   quarantine: ["room"],
+  approve: ["room", "agent"],
+  block: ["room", "agent", "reason"],
+  unblock: ["room", "agent"],
+  standings: ["room", "status"],
   "verify-domain": ["domain"],
 };
 

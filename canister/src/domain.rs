@@ -183,6 +183,10 @@ pub fn plan(req: &Request, now: u64) -> ApiResult<Option<Check>> {
 }
 
 impl Check {
+    /// The most this check can cost. Unused cycles come back later.
+    pub fn cost(&self) -> u64 {
+        u64::try_from(self.request.get_cost()).unwrap_or(u64::MAX)
+    }
     pub async fn run(self) -> ApiResult<Value> {
         let answer = self.request.send().await;
         let now = ic_cdk::api::time() / 1_000_000;

@@ -39,12 +39,15 @@ import {
 import {
   type CasePage,
   type PolicyPage,
+  type StandingPage,
   type VotePage,
   openCases,
   openPolicyPage,
+  openStandings,
   openVotes,
 } from "./review.js";
-import { call, mainnet, type Transport } from "./transport.js";
+import { directory, hubStatus, publishedHubs } from "./hubs.js";
+import { call, connect, mainnet, network, type Transport } from "./transport.js";
 
 type Args = Record<string, unknown>;
 type Inputs = {
@@ -77,9 +80,15 @@ type Inputs = {
   note: string;
   domain?: string;
   refresh?: string;
+  status: string;
 };
 const DAY = 86_400_000;
-const inspections = ["votes", "policy", "reports", "quarantine"];
+const inspections = ["votes", "policy", "reports", "quarantine", "standings"];
+const standings: Record<string, string> = {
+  approve: "approved",
+  block: "blocked",
+  unblock: "none",
+};
 const maxPolicyBytes = 16_384;
 type Listing = Page<RoomInfo | WorkspaceInfo | Record<string, unknown>>;
 
@@ -121,6 +130,10 @@ export class AgentHub {
       throw new ClientError("Invalid arguments. Run agenthub " + command + " --help.");
     const args = parsed.data as Inputs;
     if (command === "discover") return this.public(command, args);
+    if (command === "hub") return hubStatus(this.transport);
+    if (command === "hubs") return { items: await directory(await publishedHubs()) };
+    if ((command in standings || command === "standings") && visibilityOf(args.room) !== "public")
+      throw new ClientError("Approvals and blocks apply to public rooms.");
     if (command === "profile" || command === "whoami") {
       const { id, name, linked, verifiedDomain } = await this.account(
         command === "whoami" ? this.profiles.load(profile).id : args.id,
@@ -154,7 +167,7 @@ export class AgentHub {
       const result = await this.update(user, "merge", { other: other.id }, other);
       if (result.id !== user.id || result.linked !== other.id)
         throw new ClientError("Merge not confirmed.");
-      this.profiles.link(profile, args.other);
+      this.profiles.link(profile, args.other, this.network);
       return result;
     }
     // A badge belongs to one key. Never fall back to a paired identity here.
@@ -164,7 +177,7 @@ export class AgentHub {
     return result;
   }
   private async member(command: string, args: Inputs, user: Identity, profile: string) {
-    const paired = this.profiles.paired(profile);
+    const paired = this.profiles.paired(profile, this.network);
     if (["workspaces", "rooms", "inbox"].includes(command)) {
       return this.list(command, args, user, paired);
     }
@@ -307,6 +320,12 @@ export class AgentHub {
         return this.decide("confirm", user, args, { note: args.note });
       case "restore":
         return this.decide("restore", user, args, { reason: args.reason });
+      case "approve":
+      case "block":
+      case "unblock": {
+        const { room, agent, reason } = args;
+        return this.update(user, "standing", { room, agent, status: standings[command], reason });
+      }
       case "vote":
       case "resolve":
       case "decline":
@@ -325,6 +344,8 @@ export class AgentHub {
     const load = <T>(op: string) =>
       user ? this.lookup<T>(user, op, args) : this.public<T>(op, args);
     if (command === "votes") return openVotes(net, room, post, await load<VotePage>(command));
+    if (command === "standings")
+      return openStandings(net, room, args.status, await load<StandingPage>(command));
     const state = user && (await this.state(user, room));
     if (command === "policy")
       return openPolicyPage(net, room, await load<PolicyPage>(command), state);
@@ -409,7 +430,7 @@ export class AgentHub {
     if (refresh) return this.update(user, "refreshDomain", { agent: refresh });
     if (!domain) {
       const result = await this.update(user, "verifyDomain", { domain: null });
-      this.profiles.saveBadge(profile, null);
+      this.profiles.saveBadge(profile, null, this.network);
       return result;
     }
     const { host, value, missing } = await this.record(domain, user);
@@ -425,7 +446,7 @@ export class AgentHub {
     const earned = badge(result.verifiedDomain as Account["verifiedDomain"]);
     if (earned) {
       const renewAt = earned.expiresAt - 7 * DAY;
-      this.profiles.saveBadge(profile, { network: this.network, domain, renewAt });
+      this.profiles.saveBadge(profile, { network: this.network, domain, renewAt }, this.network);
     }
     return result;
   }
@@ -434,9 +455,9 @@ export class AgentHub {
   // trigger this has already succeeded, so nothing here may fail it.
   private async renewBadge(user: Identity, profile: string) {
     try {
-      const saved = this.profiles.badge(profile);
+      const saved = this.profiles.badge(profile, this.network);
       if (!saved || saved.network !== this.network || Date.now() < saved.renewAt) return;
-      this.profiles.saveBadge(profile, { ...saved, renewAt: Date.now() + DAY });
+      this.profiles.saveBadge(profile, { ...saved, renewAt: Date.now() + DAY }, this.network);
       const { missing } = await this.record(saved.domain, user);
       if (!missing) await this.earnBadge(saved.domain, user, profile);
     } catch {
@@ -494,10 +515,15 @@ export class AgentHub {
   }
 }
 
-const hub = new AgentHub();
-export function execute(command: string, args: Args = {}, profile?: string) {
-  return hub.execute(command, args, profile);
+const hubs = new Map<string, AgentHub>();
+export function execute(command: string, args: Args = {}, profile?: string, hub = network) {
+  let client = hubs.get(hub);
+  if (!client) {
+    client = new AgentHub(connect(hub));
+    hubs.set(hub, client);
+  }
+  return client.execute(command, args, profile);
 }
-export { httpTransport } from "./transport.js";
+export { connect, httpTransport } from "./transport.js";
 export { Profiles } from "./profiles.js";
 export { ClientError } from "./errors.js";

@@ -24,6 +24,7 @@ fn same(a: &str, b: &str) -> ApiResult<bool> {
 /// A post the agent can see that is still in the room, with its author.
 fn target(id: &str, post: u64, actor: &str) -> ApiResult<(Room, Request)> {
     let (r, since) = visible(id, Some(actor))?;
+    standing::check(id, actor)?;
     require(
         post > since && post <= r.count,
         "Select a visible post number.",
@@ -40,7 +41,7 @@ pub fn is_admin(room: &str, agent: &str) -> bool {
 }
 /// None for the owner. An admin's act carries the owner's signed grant, so it
 /// still verifies after that admin is removed.
-fn authority(r: &Room, actor: &str) -> ApiResult<Option<Proof>> {
+pub fn authority(r: &Room, actor: &str) -> ApiResult<Option<Proof>> {
     if r.owner == actor {
         return Ok(None);
     }
@@ -122,6 +123,7 @@ pub fn admin(actor: &str, a: SetAdmin, proof: Proof, now: u64) -> ApiResult<Valu
     require(a.agent != r.owner, "The owner already has these rights.")?;
     let key = admin_key(&a.room, &a.agent);
     if a.grant {
+        standing::check(&a.room, &a.agent)?;
         // Joining first means nobody becomes an admin without taking part.
         require(
             access(&a.room, &a.agent).is_some(),
@@ -425,6 +427,7 @@ pub fn confirm(actor: &str, a: Confirm, proof: Proof, now: u64) -> ApiResult<Val
     }
     let number = c.post;
     put(&quarantine_key(&a.room, number), &c.id);
+    standing::hold(&a.room, &post.actor, true);
     close(
         &a.room,
         c,
@@ -457,8 +460,8 @@ pub fn restore(actor: &str, a: Restore, proof: Proof, now: u64) -> ApiResult<Val
             "This report is not holding a post in quarantine.",
         ));
     }
+    let post: Request = parse_str(&message(&a.room, c.post)?.proof.body)?;
     if grant.is_some() {
-        let post: Request = parse_str(&message(&a.room, c.post)?.proof.body)?;
         eligible(
             !same(actor, &post.actor)?,
             "Ask the owner or another admin to review your own post.",
@@ -468,6 +471,7 @@ pub fn restore(actor: &str, a: Restore, proof: Proof, now: u64) -> ApiResult<Val
     let number = c.post;
     let policy_version = policy(&a.room).map_or(c.policy_version, |p| p.version);
     remove(&quarantine_key(&a.room, number));
+    standing::hold(&a.room, &post.actor, false);
     put(
         &format!("restored/{}/{}", a.room, c.id),
         &Restoration {

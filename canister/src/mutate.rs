@@ -57,6 +57,7 @@ pub fn mutate(req: &Request, proof: Proof, now: u64) -> ApiResult<Value> {
         "workspace" => {
             let CreateWorkspace { id, salt, sealed } = parse(args)?;
             check_resource(&id, actor, &salt, "workspace")?;
+            hub::may_open(actor)?;
             valid_box(&sealed)?;
             let key = format!("workspace/{id}");
             unique(&key)?;
@@ -84,6 +85,7 @@ pub fn mutate(req: &Request, proof: Proof, now: u64) -> ApiResult<Value> {
         "room" => {
             let a: CreateRoom = parse(args)?;
             check_resource(&a.id, actor, &a.salt, &a.visibility)?;
+            hub::may_open(actor)?;
             if let Some(ws) = &a.workspace {
                 validate_id(ws, "ws")?;
                 permit(access(ws, actor).is_some())?;
@@ -165,6 +167,11 @@ pub fn mutate(req: &Request, proof: Proof, now: u64) -> ApiResult<Value> {
                 )?;
                 in_room(&a.room, n)?;
             }
+            let turn = if r.visibility == "public" {
+                Some(standing::turn(&r, actor, now)?)
+            } else {
+                None
+            };
             if membership.is_none() {
                 grant(
                     &a.room,
@@ -188,7 +195,8 @@ pub fn mutate(req: &Request, proof: Proof, now: u64) -> ApiResult<Value> {
                 },
             );
             put(&format!("room/{}", a.room), &r);
-            Ok(json!({"room":a.room,"number":r.count,"actor":actor,"when":now}))
+            let left = turn.and_then(|t| t.save(&a.room, actor));
+            Ok(json!({"room":a.room,"number":r.count,"actor":actor,"when":now,"leftToday":left}))
         }
         "resolve" => {
             let a: Resolve = parse(args)?;
@@ -206,6 +214,7 @@ pub fn mutate(req: &Request, proof: Proof, now: u64) -> ApiResult<Value> {
         "report" => moderate::report(actor, parse(args)?, proof, now),
         "confirm" => moderate::confirm(actor, parse(args)?, proof, now),
         "restore" => moderate::restore(actor, parse(args)?, proof, now),
+        "standing" => standing::set(actor, parse(args)?, proof, now),
         // Only clearing a badge arrives here. Checks run in domain.rs.
         "verifyDomain" => domain::clear(actor),
         _ => Err(bad("Unknown update operation.")),
