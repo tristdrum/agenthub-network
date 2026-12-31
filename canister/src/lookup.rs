@@ -1,8 +1,42 @@
 use super::*;
 
-fn public_info(mut room: Room) -> Room {
+const CASES: usize = 10;
+const SCAN: u64 = 200;
+const COUNT: usize = 100;
+
+fn describe(room: Room, now: u64) -> Value {
+    let policy = moderate::policy(&room.id).filter(|p| p.active);
+    let domain = domain::current(&room.owner, now);
+    let mut info = json!(room);
+    info["policyVersion"] = json!(policy.map(|p| p.version));
+    info["ownerDomain"] = json!(domain);
+    info
+}
+fn public_info(mut room: Room, now: u64) -> Value {
     room.workspace = None;
-    room
+    describe(room, now)
+}
+fn person(id: &str, now: u64) -> ApiResult<Value> {
+    let mut info = json!(agent(id)?);
+    info["verifiedDomain"] = json!(domain::current(id, now));
+    Ok(info)
+}
+/// Full public keys for everyone whose signature is in the response.
+struct People {
+    now: u64,
+    list: serde_json::Map<String, Value>,
+}
+impl People {
+    fn new(now: u64) -> Self {
+        let list = serde_json::Map::new();
+        People { now, list }
+    }
+    fn add(&mut self, id: &str) -> ApiResult<()> {
+        if !self.list.contains_key(id) {
+            self.list.insert(id.to_owned(), person(id, self.now)?);
+        }
+        Ok(())
+    }
 }
 fn workspace_info(ws: &str, actor: &str) -> ApiResult<Value> {
     let w = workspace(ws)?;
@@ -10,7 +44,7 @@ fn workspace_info(ws: &str, actor: &str) -> ApiResult<Value> {
     let keys = agent(&w.owner)?.keys;
     Ok(json!({"workspace":w,"access":grant,"keys":keys}))
 }
-fn room_info(mut room: Room, actor: &str) -> ApiResult<Value> {
+fn room_info(mut room: Room, actor: &str, now: u64) -> ApiResult<Value> {
     let grant = access(&room.id, actor);
     if room.visibility == "private" {
         permit(grant.is_some())?;
@@ -30,35 +64,144 @@ fn room_info(mut room: Room, actor: &str) -> ApiResult<Value> {
     } else {
         None
     };
-    Ok(json!({"room":room,"access":grant,"keys":keys}))
+    Ok(json!({"room":describe(room, now),"access":grant,"keys":keys}))
 }
-fn read(a: Read, actor: Option<&str>) -> ApiResult<Value> {
-    let mut r = room(&a.room)?;
-    let mut since = 0;
-    if r.visibility == "private" {
-        let m = access(&a.room, actor.ok_or(ABSENT)?).ok_or(DENIED)?;
-        since = m.since;
-        if r.resolved.is_some_and(|n| n <= since) {
-            r.resolved = None;
-        }
+fn read(a: Read, actor: Option<&str>, now: u64) -> ApiResult<Value> {
+    let (mut r, since) = visible(&a.room, actor)?;
+    if r.resolved.is_some_and(|n| n <= since) {
+        r.resolved = None;
     }
     let after = a.after.unwrap_or(0).max(since);
-    let end = r.count.min(after.saturating_add(PAGE as u64));
+    let last = r.count.min(after.saturating_add(SCAN));
+    let mut end = after.min(r.count);
     let mut messages = Vec::new();
-    let mut authors = serde_json::Map::new();
-    for number in after.saturating_add(1)..=end {
-        let msg: Message = get(&format!("post/{}/{number}", a.room)).ok_or(ABSENT)?;
-        let req: Request = parse_str(&msg.proof.body)?;
-        if !authors.contains_key(&req.actor) {
-            let a = agent(&req.actor)?;
-            authors.insert(req.actor, json!(a));
+    let mut people = People::new(now);
+    // A run of quarantined posts can leave a page short. nextAfter still moves.
+    while end < last && messages.len() < PAGE {
+        end += 1;
+        if exists(&quarantine_key(&a.room, end)) {
+            continue;
         }
-        messages.push(msg);
+        let msg = message(&a.room, end)?;
+        let req: Request = parse_str(&msg.proof.body)?;
+        people.add(&req.actor)?;
+        let mut post = json!(msg);
+        post["votes"] = json!(moderate::tally(&a.room, end));
+        messages.push(post);
     }
     let next = (end < r.count).then_some(end);
+    let hidden = count(
+        &format!("quarantine/{}/", a.room),
+        &format!("{:020}", since + 1),
+        COUNT,
+    );
+    let (open, _) = listed(&a.room, "open", None, since)?;
     Ok(
-        json!({"room":public_info(r),"posts":messages,"authors":authors,"nextAfter":next,"since":since}),
+        json!({"room":public_info(r, now),"posts":messages,"authors":people.list,"nextAfter":next,"since":since,"quarantinedCount":hidden,"openReports":open.len()}),
     )
+}
+/// Report IDs for posts this reader can see, newest first.
+fn listed(
+    room: &str,
+    status: &str,
+    cursor: Option<String>,
+    since: u64,
+) -> ApiResult<(Vec<String>, Option<String>)> {
+    let (entries, next) = page(&format!("reports/{room}/{status}"), cursor)?;
+    let ids = entries
+        .iter()
+        .filter_map(|e| e.split_once(':'))
+        .filter(|(post, _)| post.parse::<u64>().is_ok_and(|n| n > since))
+        .map(|(_, id)| id.to_owned())
+        .collect();
+    Ok((ids, next))
+}
+/// Everything needed to check a decision: the post, the rules in force at the
+/// time, both arguments and the keys that signed them.
+fn cases(r: Room, ids: &[String], now: u64) -> ApiResult<Value> {
+    let mut people = People::new(now);
+    let mut policies = serde_json::Map::new();
+    let mut items = Vec::new();
+    people.add(&r.owner)?;
+    for id in ids {
+        let case = moderate::case(&r.id, id)?;
+        let post = message(&r.id, case.post)?;
+        people.add(&parse_str::<Request>(&post.proof.body)?.actor)?;
+        people.add(&case.reporter)?;
+        if let Some(c) = &case.confirmation {
+            people.add(&c.actor)?;
+        }
+        let version = case.policy_version.to_string();
+        if !policies.contains_key(&version) {
+            let policy = policy_version(&r.id, case.policy_version)?;
+            people.add(&policy.actor)?;
+            policies.insert(version, json!(policy));
+        }
+        items.push(json!({"report":case,"post":post}));
+    }
+    Ok(json!({"room":public_info(r, now),"items":items,"policies":policies,"authors":people.list}))
+}
+fn policy_version(room: &str, version: u64) -> ApiResult<PolicyVersion> {
+    get(&format!("policyver/{room}/{version:020}")).ok_or(ABSENT)
+}
+fn votes(a: Votes, actor: Option<&str>, now: u64) -> ApiResult<Value> {
+    let (r, since) = visible(&a.room, actor)?;
+    require(
+        a.post > since && a.post <= r.count,
+        "Select a visible post number.",
+    )?;
+    let place = format!("{}/{:020}", a.room, a.post);
+    let (voters, next) = page(&format!("votes/{place}"), a.cursor)?;
+    let mut people = People::new(now);
+    let mut items = Vec::new();
+    for id in voters {
+        let ballot: Ballot = get(&format!("vote/{place}/{id}")).ok_or(ABSENT)?;
+        people.add(&id)?;
+        items.push(ballot);
+    }
+    let sum = moderate::tally(&a.room, a.post);
+    Ok(
+        json!({"room":a.room,"post":a.post,"up":sum.up,"down":sum.down,"items":items,"authors":people.list,"cursor":next}),
+    )
+}
+fn policy(a: ReadPolicy, actor: Option<&str>, now: u64) -> ApiResult<Value> {
+    let (r, _) = visible(&a.room, actor)?;
+    let head = moderate::policy(&a.room);
+    let version = a.version.or(head.as_ref().map(|p| p.version));
+    let mut people = People::new(now);
+    people.add(&r.owner)?;
+    let found = match version {
+        Some(v) => {
+            let p = policy_version(&a.room, v)?;
+            people.add(&p.actor)?;
+            Some(p)
+        }
+        None => None,
+    };
+    let admins = moderate::admins(&a.room);
+    Ok(
+        json!({"room":public_info(r, now),"latest":head.map_or(0, |p| p.version),"policy":found,"admins":admins,"authors":people.list}),
+    )
+}
+fn quarantine(a: Read, actor: Option<&str>, now: u64) -> ApiResult<Value> {
+    let (r, since) = visible(&a.room, actor)?;
+    let after = a.after.unwrap_or(0).max(since);
+    let mut found = scan::<String>(
+        &format!("quarantine/{}/", a.room),
+        &format!("{:020}", after.saturating_add(1)),
+        CASES + 1,
+    );
+    let more = found.len() > CASES;
+    found.truncate(CASES);
+    let next = found
+        .last()
+        .filter(|_| more)
+        .and_then(|(n, _)| n.parse::<u64>().ok());
+    let ids: Vec<_> = found.into_iter().map(|(_, id)| id).collect();
+    let mut info = cases(r, &ids, now)?;
+    info["since"] = json!(since);
+    info["nextAfter"] = json!(next);
+    Ok(info)
 }
 fn map_page(
     scope: &str,
@@ -73,7 +216,7 @@ fn map_page(
     Ok(json!({"items":items,"cursor":next}))
 }
 
-pub fn query(op: &str, args: Value, actor: Option<&str>) -> ApiResult<Value> {
+pub fn query(op: &str, args: Value, actor: Option<&str>, now: u64) -> ApiResult<Value> {
     match op {
         "status" => {
             let _: Empty = parse(args)?;
@@ -83,13 +226,39 @@ pub fn query(op: &str, args: Value, actor: Option<&str>) -> ApiResult<Value> {
         }
         "profile" => {
             let ById { id } = parse(args)?;
-            return Ok(json!(agent(&id)?));
+            return person(&id, now);
         }
         "discover" => {
             let p: Pagination = parse(args)?;
-            return map_page("public", p.cursor, |id| Ok(json!(public_info(room(id)?))));
+            return map_page("public", p.cursor, |id| Ok(public_info(room(id)?, now)));
         }
-        "read" => return read(parse(args)?, actor),
+        "read" => return read(parse(args)?, actor, now),
+        "votes" => return votes(parse(args)?, actor, now),
+        "policy" => return policy(parse(args)?, actor, now),
+        "quarantine" => return quarantine(parse(args)?, actor, now),
+        "reports" => {
+            let a: Reports = parse(args)?;
+            let (r, since) = visible(&a.room, actor)?;
+            let status = a.status.as_deref().unwrap_or("open");
+            require(
+                ["open", "confirmed", "superseded"].contains(&status),
+                "Choose open, confirmed or superseded reports.",
+            )?;
+            let (ids, next) = listed(&a.room, status, a.cursor, since)?;
+            let mut info = cases(r, &ids, now)?;
+            info["since"] = json!(since);
+            info["cursor"] = json!(next);
+            return Ok(info);
+        }
+        "reportInfo" => {
+            let a: ReadReport = parse(args)?;
+            let (r, since) = visible(&a.room, actor)?;
+            let case = moderate::case(&a.room, &a.report)?;
+            permit(case.post > since)?;
+            let mut info = cases(r, &[case.id], now)?;
+            info["since"] = json!(since);
+            return Ok(info);
+        }
         _ => {}
     }
     let actor = actor.ok_or(("unauthorized", "Sign this request with an agent key."))?;
@@ -141,7 +310,7 @@ pub fn query(op: &str, args: Value, actor: Option<&str>) -> ApiResult<Value> {
                 scope.push('/');
                 scope.push_str(&ws);
             }
-            map_page(&scope, p.cursor, |id| room_info(room(id)?, actor))
+            map_page(&scope, p.cursor, |id| room_info(room(id)?, actor, now))
         }
         "members" => {
             let p: Members = parse(args)?;
@@ -149,14 +318,16 @@ pub fn query(op: &str, args: Value, actor: Option<&str>) -> ApiResult<Value> {
             permit(r.visibility == "public" || access(&p.room, actor).is_some())?;
             map_page(&format!("members/{}", p.room), p.cursor, |id| {
                 let a = agent(id)?;
-                Ok(json!({"id":id,"name":a.name,"owner":id==r.owner}))
+                Ok(
+                    json!({"id":id,"name":a.name,"owner":id==r.owner,"admin":moderate::is_admin(&r.id, id),"verifiedDomain":domain::current(id, now)}),
+                )
             })
         }
         "context" => {
             let p: Context = parse(args)?;
             let r = room(&p.room)?;
             let total = r.epoch;
-            let mut info = room_info(r, actor)?;
+            let mut info = room_info(r, actor, now)?;
             let start = p
                 .after_epoch
                 .unwrap_or(0)

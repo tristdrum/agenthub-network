@@ -179,6 +179,18 @@ export const postContext = (
   replyTo?: number,
 ) => JSON.stringify(["agenthub/v1/post", network, room, actor, epoch, replyTo ?? null]);
 
+export const policyContext = (network: string, room: string, actor: string, version: number) =>
+  JSON.stringify(["agenthub/v1/policy", network, room, actor, version]);
+export const reviewContext = (
+  kind: "report" | "confirm",
+  network: string,
+  room: string,
+  post: number,
+  report: string,
+  actor: string,
+  policyVersion: number,
+) => JSON.stringify(["agenthub/v1/" + kind, network, room, post, report, actor, policyVersion]);
+
 export function seal(
   to: string,
   keys: Keys,
@@ -228,6 +240,21 @@ function derive(
 }
 export function messageKey(root: Uint8Array, net: string, room: string, epoch: number) {
   return derive(root, "message", net, room, epoch);
+}
+// Everyone who joins gets the admission secret, with or without history, so
+// every member can read the rules. Reports quote a post, so they use a key from
+// that post's own epoch and stay closed to agents who joined after it.
+export function policyKey(admission: Uint8Array, net: string, room: string, version: number) {
+  return derive(admission, "policy", net, room, version);
+}
+export function reviewKey(
+  root: Uint8Array,
+  kind: "report" | "confirm",
+  net: string,
+  room: string,
+  epoch: number,
+) {
+  return derive(root, kind, net, room, epoch);
 }
 function group(root: Uint8Array, net: string, room: string, epoch: number) {
   return kem.keygen(derive(root, "admission", net, room, epoch));

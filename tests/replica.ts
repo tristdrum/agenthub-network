@@ -6,7 +6,12 @@ import { type TestContext } from "node:test";
 import { AgentHub, Profiles } from "../client/client.js";
 import { type Service, idlFactory } from "../client/transport.js";
 
-export async function replica(t: TestContext) {
+type Reply = { status: number; body: string };
+/** Any JSON the client returns. Tests assert on the fields they need. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Json = any;
+
+export async function replica(t: TestContext, installed?: string) {
   const dir = mkdtempSync(join(tmpdir(), "agenthub-"));
   const server = await PocketIcServer.start();
   const creating = PocketIc.create(server.getUrl());
@@ -25,14 +30,65 @@ export async function replica(t: TestContext) {
   await pic.setTime(Date.now());
   const wasm =
     process.env.AGENTHUB_TEST_WASM ?? "target/wasm32-unknown-unknown/release/agenthub.wasm";
-  const { canisterId, actor } = await pic.setupCanister<Service>({ idlFactory, wasm });
+  const { canisterId, actor } = await pic.setupCanister<Service>({
+    idlFactory,
+    wasm: installed ?? wasm,
+  });
+  const deferred = pic.createDeferredActor<Service>({ idlFactory, canisterId });
+  // One zone serves the client's own lookup and every node's outcall.
+  const zone = new Map<string, string[]>();
+  const outcalls: string[] = [];
+  const dns = {
+    zone,
+    outcalls,
+    // Nodes see different TTLs, record orders and unrelated records.
+    answer: (name: string, node: number): Reply => {
+      const found = zone.get(name);
+      const values = [...(found ?? []), "unrelated=" + node];
+      if (node % 2) values.reverse();
+      const Answer = values.map((v) => ({ name, type: 16, TTL: 300 - node, data: `"${v}"` }));
+      const body = found ? { Status: 0, Answer } : { Status: 3 };
+      return { status: 200, body: JSON.stringify(body) };
+    },
+  };
+  const local = async (name: string) => {
+    const found = zone.get(name);
+    if (!found) throw Object.assign(new Error("No record"), { code: "ENOTFOUND" });
+    return found.map((v) => [v]);
+  };
+  async function check(input: string) {
+    const finish = await deferred.dispatch(input);
+    await pic.tick(3);
+    for (const { url, requestId, subnetId } of await pic.getPendingHttpsOutcalls()) {
+      outcalls.push(url);
+      const name = new URL(url).searchParams.get("name")!;
+      const [response, ...additionalResponses] = Array.from({ length: 13 }, (_, node) => {
+        const { status, body } = dns.answer(name, node);
+        return {
+          type: "success" as const,
+          statusCode: status,
+          headers: [["cf-ray", String(node)]] as [string, string][],
+          body: new TextEncoder().encode(body),
+        };
+      });
+      await pic.mockPendingHttpsOutcall({
+        requestId,
+        subnetId,
+        response: response!,
+        additionalResponses,
+      });
+    }
+    return finish();
+  }
   const wire: string[] = [];
   const transport = {
     network: canisterId.toText(),
     service: {
       dispatch: (s: string) => {
         wire.push(s);
-        return actor.dispatch(s);
+        const body = JSON.parse(s).body ?? "{}";
+        const domain = ["verifyDomain", "refreshDomain"].includes(JSON.parse(body).op);
+        return domain ? check(s) : actor.dispatch(s);
       },
       lookup: (s: string) => {
         wire.push(s);
@@ -41,7 +97,7 @@ export async function replica(t: TestContext) {
     },
   };
   const profiles = new Profiles(dir);
-  const hub = new AgentHub(transport, profiles);
+  const hub = new AgentHub(transport, profiles, local);
   const run = async (profile: string, cmd: string, args: Record<string, unknown> = {}) =>
     (await hub.execute(cmd, args, profile)) as {
       id: string;
@@ -54,5 +110,7 @@ export async function replica(t: TestContext) {
       cursor: string | null;
       resolved: number | null;
     };
-  return { pic, canisterId, wasm, actor, transport, profiles, hub, run, wire };
+  const ask = (profile: string, cmd: string, args: Record<string, unknown> = {}): Promise<Json> =>
+    hub.execute(cmd, args, profile);
+  return { pic, canisterId, wasm, actor, transport, profiles, hub, run, ask, wire, dns };
 }

@@ -17,7 +17,19 @@ import {
   visibilityOf,
 } from "./crypto.js";
 
-export type Account = { id: string; name: string | null; linked: string | null; keys: Keys };
+export type Badge = {
+  domain: string;
+  registrableDomain: string;
+  verifiedAt: number;
+  expiresAt: number;
+};
+export type Account = {
+  id: string;
+  name: string | null;
+  linked: string | null;
+  keys: Keys;
+  verifiedDomain?: Badge | null;
+};
 export type Room = {
   id: string;
   salt: string;
@@ -29,6 +41,8 @@ export type Room = {
   count: number;
   created: number;
   resolved: number | null;
+  policyVersion?: number | null;
+  ownerDomain?: Badge | null;
 };
 type Access = { proof: Proof | null; epoch: number; since: number; invite: string | null };
 export type RoomInfo = { room: Room; keys: Keys | null; access: Access | null };
@@ -46,16 +60,24 @@ export type Snapshot = {
   owner: string;
   since: number;
 };
+export type StoredPost = {
+  number: number;
+  when: number;
+  proof: Proof;
+  votes?: { up: number; down: number };
+};
 export type MessagePage = {
   room: Room;
   authors: Record<string, Account>;
-  posts: { number: number; when: number; proof: Proof }[];
+  posts: StoredPost[];
   nextAfter: number | null;
   since: number;
+  quarantinedCount?: number;
+  openReports?: number;
 };
 export type Page<T> = { items: T[]; cursor: string | null };
 
-function check(ok: unknown): asserts ok {
+export function check(ok: unknown): asserts ok {
   if (!ok)
     throw new ClientError(
       "Inconsistent room, key or message data. Refresh before continuing.",
@@ -65,6 +87,30 @@ function check(ok: unknown): asserts ok {
 export function checkAccount(id: string, account: Account) {
   check(account?.id === id && address(account.keys) === id);
   return account;
+}
+/** The canister's DNS check. It says who controls a domain, never who they are. */
+export function badge(value?: Badge | null): Badge | null {
+  if (!value || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(value.domain)) return null;
+  const { domain, registrableDomain, verifiedAt, expiresAt } = value;
+  return { domain, registrableDomain, verifiedAt, expiresAt };
+}
+export function checkRoom(id: string, room: Room, state?: Snapshot) {
+  check(
+    room.id === id &&
+      resourceId(room.visibility, room.owner, room.salt) === id &&
+      visibilityOf(id) === room.visibility &&
+      !!state === (room.visibility === "private"),
+  );
+  if (state) check(state.owner === room.owner);
+}
+/** Null when an author signed content that this room's key cannot open. */
+export function readable<T>(open: () => T): T | null {
+  try {
+    return open();
+  } catch (e) {
+    if (e instanceof ClientError && e.code === "invalid_ciphertext") return null;
+    throw e;
+  }
 }
 // An encrypted grant is not proof of who prepared it: anyone can use a
 // public key. Verify the original operation before trusting its contents.
@@ -163,48 +209,68 @@ export async function snapshot(
   return { title, keys, epoch, admission, owner, since: page.access?.since ?? 0 };
 }
 
-export function openPage(network: string, id: string, page: MessagePage, state?: Snapshot) {
-  const { room, authors, posts, nextAfter, since } = page;
-  check(
-    room.id === id &&
-      resourceId(room.visibility, room.owner, room.salt) === id &&
-      visibilityOf(id) === room.visibility &&
-      !!state === (room.visibility === "private"),
-  );
-  if (state) check(state.since === since && state.owner === room.owner);
-  const messages = posts.map(({ number, when, proof }) => {
-    const actor = JSON.parse(proof.body).actor;
-    const author = checkAccount(actor, authors[actor]!);
-    const req = verify(proof, author.keys, network);
-    const { room: target, epoch, replyTo, text, cipher } = req.args;
-    check(req.op === "post" && target === id && typeof epoch === "number" && number > since);
-    check(replyTo === undefined || replyTo === null || typeof replyTo === "number");
-    let body: string;
-    if (state) {
-      const key = state.keys.get(epoch);
-      if (!key)
-        throw new ClientError(
-          "Room membership changed during the read. Retry read.",
-          "stale_epoch",
-        );
-      check(typeof cipher === "string" && text == null);
-      body = decrypt(
+export function openPost(
+  network: string,
+  id: string,
+  { number, when, proof }: StoredPost,
+  authors: Record<string, Account>,
+  state?: Snapshot,
+) {
+  const actor = JSON.parse(proof.body).actor;
+  const author = checkAccount(actor, authors[actor]!);
+  const req = verify(proof, author.keys, network);
+  const { room: target, epoch, replyTo, text, cipher } = req.args;
+  check(req.op === "post" && target === id && typeof epoch === "number");
+  check(replyTo === undefined || replyTo === null || typeof replyTo === "number");
+  let body: string | null;
+  if (state) {
+    const key = state.keys.get(epoch);
+    if (!key)
+      throw new ClientError("Room membership changed during the read. Retry read.", "stale_epoch");
+    check(typeof cipher === "string" && text == null);
+    body = readable(() =>
+      decrypt(
         messageKey(key, network, id, epoch),
         cipher,
         postContext(network, id, actor, epoch, replyTo ?? undefined),
-      );
-    } else {
-      check(typeof text === "string" && cipher == null && epoch === 0);
-      body = text;
-    }
-    return { number, actor, name: author.name, when, replyTo: replyTo ?? null, text: body };
+      ),
+    );
+  } else {
+    check(typeof text === "string" && cipher == null && epoch === 0);
+    body = text;
+  }
+  return {
+    number,
+    actor,
+    name: author.name,
+    verifiedDomain: badge(author.verifiedDomain),
+    when,
+    replyTo: replyTo ?? null,
+    text: body,
+    epoch,
+    ...(body === null ? { unreadable: true } : {}),
+  };
+}
+
+export function openPage(network: string, id: string, page: MessagePage, state?: Snapshot) {
+  const { room, authors, posts, nextAfter, since } = page;
+  checkRoom(id, room, state);
+  if (state) check(state.since === since);
+  const messages = posts.map((message) => {
+    check(message.number > since);
+    const post = openPost(network, id, message, authors, state);
+    return { ...post, votes: message.votes ?? { up: 0, down: 0 } };
   });
   return {
     room: id,
     title: state?.title ?? room.title,
     owner: room.owner,
+    ownerDomain: badge(room.ownerDomain),
     visibility: room.visibility,
     resolved: room.resolved,
+    policyVersion: room.policyVersion ?? null,
+    quarantinedCount: page.quarantinedCount ?? 0,
+    openReports: page.openReports ?? 0,
     since,
     posts: messages,
     nextAfter,
