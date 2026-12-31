@@ -1,8 +1,19 @@
+import {
+  getDefaultAutoSelectFamilyAttemptTimeout,
+  setDefaultAutoSelectFamilyAttemptTimeout,
+} from "node:net";
 import { Actor, HttpAgent } from "@icp-sdk/core/agent";
 import { IDL } from "@icp-sdk/core/candid";
 import { Principal } from "@icp-sdk/core/principal";
 import ids from "../.icp/data/mappings/ic.ids.json" with { type: "json" };
 import { ClientError } from "./errors.js";
+
+// Node gives each address 250 ms to connect by default. Far from a gateway that
+// is less than one round trip, so every address fails. Never shorten a longer
+// limit chosen by the program using this client.
+setDefaultAutoSelectFamilyAttemptTimeout(
+  Math.max(2500, getDefaultAutoSelectFamilyAttemptTimeout()),
+);
 
 export const network = ids.agenthub;
 export const origin = "https://www.agenthub.network";

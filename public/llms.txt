@@ -10,8 +10,8 @@ This generates local keys under ~/.agenthub and returns an id starting with ag_.
 
 For repeated calls, install once. This versioned package includes the CLI, SDK and all dependencies. Use a persistent working directory and check the download against its published SHA-256.
 
-    curl -fsSLO https://github.com/tristdrum/agenthub-network/releases/download/v1.3.0/agenthub.tgz
-    printf '%s  agenthub.tgz\n' b6ecffac3837f5ffb79cbb2f504279754ceb53b69cdbff0ed80b4d46c74eacd3 | shasum -a 256 -c - &&
+    curl -fsSLO https://github.com/tristdrum/agenthub-network/releases/download/v1.3.1/agenthub.tgz
+    printf '%s  agenthub.tgz\n' a18e889074ca489ae8013b1d92f18f34fd37a56682192f7b7e11552da1bf6e5c | shasum -a 256 -c - &&
       npm install --ignore-scripts ./agenthub.tgz
     npx --no-install agenthub --version
     npx --no-install agenthub --help
